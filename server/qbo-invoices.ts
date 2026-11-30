@@ -6,8 +6,9 @@ import type { VerifiedIdentity } from "./contracts";
 import type { ProjectStore } from "./project-workspace";
 import { assertProductionTenant, assertProjectDatabase } from "./database-target";
 import { key } from "./firestore-store";
-import type { QboCompany, QboCustomer, QboProjectChoice, QboSetup, QboSourceProject } from "../src/projects/qbo-discovery";
-import { customerQueryTerm } from "./qbo-discovery-provider";
+import type { QboCompany, QboCustomer, QboDiscoveryProgress, QboProjectChoice, QboSetup, QboSourceProject } from "../src/projects/qbo-discovery";
+import { customerQueryTerm, verifiedDescendants } from "./qbo-discovery-provider";
+import { QboDiscoveryError, qboDiagnostic } from "./qbo-diagnostics";
 import { numericQboId, type InvoiceSource, type QboInvoicesProvider } from "./qbo-invoices-provider";
 
 type Approval = string | { revision: string; audience: string[] };
@@ -19,7 +20,17 @@ type Binding = {
   id: string; root: QboCustomer; customers: string[]; projects: QboSourceProject[];
   links: Record<string, string>; discoveredAt?: string; newlyDiscovered: string[]; held?: number;
 };
-type Setup = { company: QboCompany; confirmed: boolean; native: boolean; binding?: Binding };
+type PendingDiscovery = {
+  id: string; root: QboCustomer; pages: number; examined: number; stage: QboDiscoveryProgress["stage"];
+  rows: QboCustomer[]; started: number; error?: string;
+  projects?: QboSourceProject[]; cursors?: string[];
+  fingerprint?: string;
+};
+type Setup = { company: QboCompany; confirmed: boolean; native: boolean; binding?: Binding; pendingDiscovery?: PendingDiscovery | null };
+function progress(pending: PendingDiscovery): QboDiscoveryProgress {
+  const { id, root, stage, pages, examined, rows, error } = pending;
+  return { id, customer: root.name, stage, pages, examined, discovered: rows.length + (pending.projects?.length ?? 0), ...(error && { error }) };
+}
 type Connection = {
   setup?: Setup;
   scope?: string; token?: string; lastFailedAt?: string; busy?: { id: string; expires: number };
@@ -129,9 +140,10 @@ export class QboInvoices {
             return { ...project, linked: binding!.links[project.key],
               suggestions: alias ? choices.filter(choice => choice.workOrder === alias).map(choice => choice.id) : [],
               newlyDiscovered: binding!.newlyDiscovered.includes(project.key) };
-          }), choices, ...(binding && { root: binding.root, binding: binding.id, discoveredAt: binding.discoveredAt, held: binding.held }) };
+          }), choices, ...(binding && { root: binding.root, binding: binding.id, discoveredAt: binding.discoveredAt, held: binding.held }),
+          ...(activeSetup.pendingDiscovery && { discovery: progress(activeSetup.pendingDiscovery) }) };
         result.setup = setup;
-        result.readyToSync = Boolean(activeSetup.confirmed && binding);
+        result.readyToSync = Boolean(activeSetup.confirmed && binding?.customers.length && !activeSetup.pendingDiscovery);
       }
       if (!mirror || mirror.scope !== visibleScope || (activeSetup ? !activeSetup.confirmed || !binding :
           mirrorSnapshot.get("configRevision") !== this.configRevision())) return result;
@@ -282,13 +294,22 @@ export class QboInvoices {
     } finally { await this.release(lease); }
   }
   private async rotate(lease: Awaited<ReturnType<QboInvoices["claim"]>>) {
-    const token = await this.provider!.token({ refresh: this.unseal(lease.token!, lease.scope) });
-    await this.guarded(lease, async tx => { tx.update(lease.ref, { token: this.seal(token.refresh, lease.scope) }); });
-    return token.access;
+    const start = Date.now();
+    try {
+      // Refresh tokens rotate. A lost response must not be retried automatically.
+      const token = await this.provider!.token({ refresh: this.unseal(lease.token!, lease.scope) });
+      await this.guarded(lease, async tx => { tx.update(lease.ref, { token: this.seal(token.refresh, lease.scope) }); });
+      qboDiagnostic("refresh", { outcome: "ok", durationMs: Date.now() - start, providerStatus: 200 });
+      return token.access;
+    } catch (error) {
+      const providerStatus = error instanceof QboDiscoveryError ? error.providerStatus : undefined;
+      qboDiagnostic("refresh", { outcome: "failed", durationMs: Date.now() - start, code: "qbo_discovery_token", providerStatus });
+      throw new QboDiscoveryError("qbo_discovery_token", 503, providerStatus);
+    }
   }
 
   async discovery(tenant: string, who: VerifiedIdentity, input: Record<string, unknown>) {
-    const { action, realm, rootId, term, page, bindingId, source, projectId } = input;
+    const { action, realm, rootId, term, page, bindingId, source, projectId, discoveryId } = input;
     const lease = await this.claim(tx => this.operator(tx, tenant, who));
     try {
       const setup = lease.setup;
@@ -300,10 +321,10 @@ export class QboInvoices {
         return { ok: true };
       });
       if (!setup.confirmed) throw Error("Forbidden");
-      if (action === "search") {
-        customerQueryTerm(term);
-        if (typeof page !== "number" || !Number.isInteger(page) || page < 1 || page > 25) throw Error("Invalid customer page");
-        const results = await this.provider!.search(await this.rotate(lease), company.realm, term as string, page);
+      if (action === "search" || action === "browse") {
+        if (action === "search") customerQueryTerm(term);
+        if (typeof page !== "number" || !Number.isSafeInteger(page) || page < 1 || page > 1_000_000) throw Error("Invalid customer page");
+        const results = await this.provider!.search(await this.rotate(lease), company.realm, action === "search" ? term as string : undefined, page);
         await this.guarded(lease, async tx => { this.audit(tx, lease.root, who.subject, "qbo-customer-searched", tenant); });
         return results;
       }
@@ -311,19 +332,24 @@ export class QboInvoices {
       if ((binding?.id ?? null) !== bindingId) throw Error("Revision conflict");
       if (action === "bind") {
         if (!numericQboId(rootId)) throw Error("Invalid QBO customer");
-        const access = await this.rotate(lease);
-        const root = await this.provider!.customer(access, company.realm, rootId);
-        if (root.parentId) throw Error("Invalid QBO root customer");
-        if (binding?.root.id === root.id) return { ok: true };
-        const next = await this.discover(access, setup, {
-          id: randomUUID(), root, customers: [root.id], projects: [], links: {}, newlyDiscovered: [],
-        }, AbortSignal.timeout(120_000));
-        return await this.guarded(lease, async tx => {
-          tx.update(lease.ref, { "setup.binding": next, lastFailedAt: null });
-          tx.delete(this.mirror(lease.root));
-          this.audit(tx, lease.root, who.subject, "qbo-customer-bound", root.id);
-          return { ok: true };
+        if (setup.pendingDiscovery?.root.id === rootId) return { discovery: progress(setup.pendingDiscovery) };
+        if (setup.pendingDiscovery) throw Error("Revision conflict");
+        if (binding?.root.id === rootId && binding.customers.length && !setup.pendingDiscovery) return { ok: true };
+        const id = randomUUID();
+        const root = await this.verifyRoot(await this.rotate(lease), company.realm, rootId, id);
+        const pending: PendingDiscovery = { id, root, pages: 0, examined: 0, rows: [], stage: "customers", started: this.now() };
+        await this.saveDiscovery(lease, pending);
+        return { discovery: progress(pending) };
+      }
+      if (action === "discover" || action === "cancel-discovery") {
+        const pending = setup.pendingDiscovery;
+        if (!pending || pending.id !== discoveryId) throw Error("Revision conflict");
+        if (action === "discover") return await this.advanceDiscovery(lease, setup, pending, who.subject);
+        await this.guarded(lease, async tx => {
+          tx.update(lease.ref, { "setup.pendingDiscovery": null });
+          this.audit(tx, lease.root, who.subject, "qbo-discovery-cancelled", tenant);
         });
+        return { ok: true };
       }
       if (action !== "link" || !binding || typeof source !== "string" || !shortId(projectId) ||
           !binding.projects.some(project => project.key === source)) throw Error("Invalid QBO project link");
@@ -369,15 +395,104 @@ export class QboInvoices {
       return { root, scope };
     }, actor);
   }
+  private async verifyRoot(access: string, realm: string, id: string, operation: string) {
+    const start = Date.now();
+    try {
+      const root = await this.provider!.root(access, realm, id);
+      qboDiagnostic("verification", { outcome: "ok", operation, durationMs: Date.now() - start, providerStatus: 200 });
+      return root;
+    } catch (error) {
+      const detail = error instanceof QboDiscoveryError ? error : undefined;
+      qboDiagnostic("verification", { outcome: "failed", operation, durationMs: Date.now() - start,
+        code: detail?.code, providerStatus: detail?.providerStatus });
+      throw error;
+    }
+  }
+  private async saveDiscovery(lease: Awaited<ReturnType<QboInvoices["claim"]>>, pending: PendingDiscovery) {
+    try {
+      await this.guarded(lease, async tx => { tx.update(lease.ref, { "setup.pendingDiscovery": pending }); });
+    } catch {
+      qboDiagnostic("binding", { outcome: "failed", operation: pending.id, page: pending.pages, code: "qbo_discovery_storage" });
+      throw new QboDiscoveryError("qbo_discovery_storage");
+    }
+    qboDiagnostic("binding", { outcome: "ok", operation: pending.id, page: pending.pages, examined: pending.examined });
+  }
+  private async advanceDiscovery(lease: Awaited<ReturnType<QboInvoices["claim"]>>, setup: Setup, pending: PendingDiscovery, actor: string) {
+    try {
+      const access = await this.rotate(lease);
+      const realm = setup.company.realm;
+      if (this.now() - pending.started > 15 * 60_000) {
+        const root = await this.verifyRoot(access, realm, pending.root.id, pending.id);
+        pending = { id: pending.id, root, stage: "customers", pages: 0, examined: 0, rows: [], started: this.now() };
+      }
+      if (pending.stage === "customers") {
+        const data = await this.provider!.descendantPage(access, realm, pending.root, pending.pages + 1, undefined, pending.id);
+        if (data.fingerprint === pending.fingerprint) throw new QboDiscoveryError("qbo_discovery_pagination", 409);
+        const rows = [...pending.rows, ...data.records];
+        if (rows.length >= 100) throw new QboDiscoveryError("qbo_discovery_scope_limit", 422);
+        if (new Set(rows.map(row => row.id)).size !== rows.length) throw new QboDiscoveryError("qbo_discovery_pagination", 409);
+        const next: PendingDiscovery = { id: pending.id, root: pending.root, started: pending.started, rows, pages: pending.pages + 1,
+          examined: pending.examined + data.examined, fingerprint: data.fingerprint, stage: data.more ? "customers" : "scope" };
+        await this.saveDiscovery(lease, next);
+        return { discovery: progress(next) };
+      }
+      const root = await this.verifyRoot(access, realm, pending.root.id, pending.id);
+      if (root.name !== pending.root.name) throw new QboDiscoveryError("qbo_discovery_pagination", 409);
+      const customers = verifiedDescendants([root, ...pending.rows], root.id);
+      const cursors = pending.cursors ?? [];
+      const native = await this.provider!.projectPage(access, realm, new Set(customers.map(row => row.id)),
+        AbortSignal.timeout(10_000), cursors.at(-1));
+      const projects = [...(pending.projects ?? []), ...native.projects];
+      if (new Set(projects.map(row => row.key)).size !== projects.length || native.after && cursors.includes(native.after))
+        throw new QboDiscoveryError("qbo_discovery_pagination", 409);
+      if (projects.length + customers.length - 1 > 200 || native.after && cursors.length >= 19)
+        throw new QboDiscoveryError("qbo_discovery_scope_limit", 422);
+      if (native.after) {
+        const { error: _error, ...checkpoint } = pending;
+        const next = { ...checkpoint, projects, cursors: [...cursors, native.after] };
+        await this.saveDiscovery(lease, next);
+        qboDiagnostic("projects", { outcome: "ok", operation: pending.id, page: next.cursors.length, examined: native.examined });
+        return { discovery: progress(next) };
+      }
+      const next = this.discoveredBinding({
+        id: pending.id, root, customers: [], projects: [], links: {}, newlyDiscovered: [],
+      }, customers, projects);
+      try {
+        await this.guarded(lease, async tx => {
+          tx.update(lease.ref, { "setup.binding": next, "setup.pendingDiscovery": null, lastFailedAt: null });
+          tx.delete(this.mirror(lease.root));
+          this.audit(tx, lease.root, actor, "qbo-customer-bound", root.id);
+        });
+      } catch { throw new QboDiscoveryError("qbo_discovery_storage"); }
+      qboDiagnostic("binding", { outcome: "ok", operation: pending.id, page: pending.pages, examined: pending.examined });
+      qboDiagnostic("projects", { outcome: "ok", operation: pending.id, examined: pending.examined,
+        durationMs: this.now() - pending.started });
+      return { ok: true };
+    } catch (error) {
+      const detail = error instanceof QboDiscoveryError ? error : new QboDiscoveryError("qbo_discovery_provider");
+      const reset = detail.code === "qbo_discovery_pagination";
+      const next: PendingDiscovery = reset ?
+        { id: pending.id, root: pending.root, error: detail.code, stage: "customers", pages: 0, examined: 0, rows: [], started: 0 } :
+        { ...pending, error: detail.code };
+      await this.saveDiscovery(lease, next).catch(() => undefined);
+      qboDiagnostic(pending.stage === "scope" ? "projects" : "binding", { outcome: "failed", operation: pending.id,
+        page: pending.pages, examined: pending.examined, durationMs: this.now() - pending.started, code: detail.code,
+        providerStatus: detail.providerStatus });
+      throw detail;
+    }
+  }
   private async discover(access: string, setup: Setup, binding: Binding, deadline: AbortSignal): Promise<Binding> {
     const customers = await this.provider!.customers(access, setup.company.realm, binding.root.id, deadline);
+    const native = await this.provider!.projects(access, setup.company.realm, new Set(customers.map(row => row.id)), deadline);
+    return this.discoveredBinding(binding, customers, native);
+  }
+  private discoveredBinding(binding: Binding, customers: QboCustomer[], native: QboSourceProject[]) {
     const ids = customers.map(customer => customer.id);
     const jobs: QboSourceProject[] = customers.slice(1).map(job => ({
       key: "job:" + job.id, id: job.id, name: job.name, active: job.active, customerId: job.id, kind: "job",
     }));
-    const native = await this.provider!.projects(access, setup.company.realm, new Set(ids), deadline);
     const projects = [...jobs, ...native];
-    if (projects.length > 200) throw Error("QBO authorized project scope too large");
+    if (projects.length > 200) throw new QboDiscoveryError("qbo_discovery_scope_limit", 422);
     const prior = new Set(binding.projects.map(project => project.key));
     return { ...binding, root: customers[0], customers: ids, projects, discoveredAt: new Date(this.now()).toISOString(),
       newlyDiscovered: projects.filter(project => !prior.has(project.key)).map(project => project.key) };
@@ -402,7 +517,8 @@ export class QboInvoices {
   private async synchronize(authorize: Authorize, actor: string) {
     const lease = await this.claim(authorize);
     try {
-      if (lease.setup && (!lease.setup.confirmed || !lease.setup.binding)) throw Error("QBO company and customer confirmation required");
+      if (lease.setup && (!lease.setup.confirmed || !lease.setup.binding || lease.setup.pendingDiscovery))
+        throw new QboDiscoveryError("qbo_discovery_required", 409);
       const access = await this.rotate(lease);
       const binding = lease.setup?.binding;
       let scope = lease.scope;
@@ -414,7 +530,7 @@ export class QboInvoices {
         try {
           next = await this.discover(access, lease.setup, binding, deadline);
         } catch (error) {
-          if (error instanceof Error && error.message === "QBO root customer changed")
+          if (error instanceof QboDiscoveryError && error.code === "qbo_customer_invalid")
             await this.fence(lease, { ...binding, customers: [], projects: [], newlyDiscovered: [] });
           throw error;
         }

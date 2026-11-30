@@ -72,6 +72,7 @@ export function Invoices({ client, tenant, staff, model, bannerActions }: {
   const location = usePortalLocation();
   const { view, error, reload } = model;
   const [busy, setBusy] = useState(false);
+  const [discovering, setDiscovering] = useState(false);
   const [notice, setNotice] = useState("");
   const [failure, setFailure] = useState("");
   const [authorizationFailed, setAuthorizationFailed] = useState(false);
@@ -194,7 +195,8 @@ export function Invoices({ client, tenant, staff, model, bannerActions }: {
   ] as const;
   const setupState = !view ? undefined : !view.canManage ? "Administrator permission required" :
     !view.configured ? "Integration disabled" : authorizationFailed ? "Authorization failed" : !view.connected ? "Connect QuickBooks Online" :
-    view.setup && !view.setup.confirmed ? "Company confirmation required" : view.readyToSync === false ? "Customer selection required" : "Ready to sync";
+    view.setup && !view.setup.confirmed ? "Company confirmation required" : view.setup?.discovery ? "Customer discovery in progress" :
+    view.readyToSync === false ? "Customer selection required" : "Ready to sync";
   return <section className="mi-invoices" aria-label="Invoices" aria-busy={busy}>
     <WorkspaceBanner title="Invoices" headingId={staff ? "staff-page-title" : undefined}
       eyebrow={<><ReceiptText size={15} aria-hidden="true" /> Billing</>}
@@ -209,13 +211,14 @@ export function Invoices({ client, tenant, staff, model, bannerActions }: {
           authorizationFailed ? "Retry authorization with the intended QuickBooks company." :
           !view.connected ? "Authorize invoice access, confirm your company and customer, then run a staff-only sync." :
           view.setup && !view.setup.confirmed ? "Review the company identity below before choosing a customer." :
+          view.setup?.discovery ? "Finish verifying the customer’s invoice scope before syncing." :
           view.readyToSync === false ? "Find and verify the customer that belongs to this workspace." :
           "Sync verified invoices for staff review. Client visibility requires separate approval."}</p>
       </div></div>
       {view?.canManage && view.configured ? <div className="mi-invoice-connection-actions">{view.connected ? <>
-        <button type="button" disabled={busy || view.readyToSync === false} onClick={() => void manage("sync")}>Sync invoices</button>
-        <button type="button" className="secure-secondary" disabled={busy} onClick={() => void connect()}>Reconnect</button>
-        <button type="button" className="secure-secondary" disabled={busy} onClick={() => {
+        <button type="button" disabled={busy || discovering || view.readyToSync === false} onClick={() => void manage("sync")}>Sync invoices</button>
+        <button type="button" className="secure-secondary" disabled={busy || discovering} onClick={() => void connect()}>Reconnect</button>
+        <button type="button" className="secure-secondary" disabled={busy || discovering} onClick={() => {
           if (window.confirm("Disconnect QuickBooks Online? This removes the synced invoice view and its client approvals from both workspaces.")) void manage("disconnect", { confirm: true });
         }}>Disconnect</button>
       </> : <button type="button" disabled={busy} onClick={() => void connect()}>Connect QuickBooks Online</button>}</div> :
@@ -228,7 +231,8 @@ export function Invoices({ client, tenant, staff, model, bannerActions }: {
       <CalendarClock size={20} aria-hidden="true" /><div><strong>Balances may be out of date</strong>
       <p>Amounts and alerts use the last successful sync. Recent payments or credits may still be missing.</p></div>
     </aside>}
-    {view?.connected && view.setup && view.canManage && <QboCustomerSetup key={view.setup.company.realm} client={client} tenant={tenant} setup={view.setup} reload={reload} month={view.today.slice(0, 7)} />}
+    {view?.connected && view.setup && view.canManage && <QboCustomerSetup key={view.setup.company.realm} client={client} tenant={tenant} setup={view.setup} reload={reload}
+      month={view.today.slice(0, 7)} onDiscovering={setDiscovering} />}
     {view && !all.length && (!staff || view.freshness !== "unavailable" || setupState === "Ready to sync") && <div className="mi-invoice-empty"><ReceiptText size={28} aria-hidden="true" />
       <h3>{view.freshness === "unavailable" ? "Invoice balances unavailable" : staff ? "No invoices in the last sync" : "No approved invoices yet"}</h3>
       <p>{view.freshness === "unavailable" ? staff && view.configured
