@@ -494,6 +494,7 @@ test("invoice lifecycle and responsive workspaces use the restricted production 
       await drawer.getByRole("searchbox", { name: "Find a client profile" }).waitFor();
       assert.match(await drawer.evaluate(node => getComputedStyle(node).transitionDuration), /0.2s/);
       const mobileDrawer = await drawer.evaluate(async node => {
+        if (!(node instanceof HTMLDialogElement)) throw new Error("Finance access drawer is not a dialog");
         await Promise.allSettled(node.getAnimations().map(animation => animation.finished));
         const bounds = node.getBoundingClientRect();
         return { viewport: innerWidth, layout: node.offsetWidth, left: bounds.left, right: bounds.right };
