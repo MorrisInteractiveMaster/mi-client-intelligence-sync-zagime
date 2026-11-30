@@ -285,6 +285,7 @@ test("invoice connection, mirror, publication, and responsive workspaces are ten
       await picker.selectOption("600");
       await page.setViewportSize({ width: 390, height: 844 });
       await picker.scrollIntoViewIfNeeded();
+      await setup.getByText("Active · Ref. ending 600", { exact: true }).waitFor();
       assert.ok(await page.locator("body").evaluate(body => body.scrollWidth <= window.innerWidth));
       const mobilePicker = await picker.boundingBox();
       assert.ok(mobilePicker && mobilePicker.x >= 0 && mobilePicker.x + mobilePicker.width <= 390);

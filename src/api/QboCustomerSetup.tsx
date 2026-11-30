@@ -19,6 +19,10 @@ type SearchRun = {
 };
 type BrowsePage = { page: number; matches: QboCustomer[]; more: boolean };
 
+function customerReference(customer: QboCustomer) {
+  return (customer.active ? "Active" : "Inactive") + " · Ref. ending " + customer.id.slice(-3);
+}
+
 function customerSearchError(problem: unknown) {
   if (problem instanceof ApiError) {
     if (problem.status === 429) return "QuickBooks is limiting requests. Wait a moment, then retry.";
@@ -217,7 +221,7 @@ export function QboCustomerSetup({ client, tenant, setup, reload, month, onDisco
             onChange={event => setCustomer(matches.find(match => match.id === event.target.value))}>
             <option value="">Select a customer</option>
             {matches.map(match => <option value={match.id} key={match.id}>
-              {match.name} · {match.active ? "Active" : "Inactive"} · Ref. ending {match.id.slice(-3)}
+              {match.name} · {customerReference(match)}
             </option>)}
           </select>
         </label>}
@@ -240,7 +244,7 @@ export function QboCustomerSetup({ client, tenant, setup, reload, month, onDisco
         </div>}
       </div>}
       {customer && <div className="mi-qbo-binding">
-        <div><b>Selected customer</b><h3>{customer.name}</h3><p>Confirm that this customer belongs to the current platform workspace.</p></div>
+        <div><b>Selected customer</b><h3>{customer.name}</h3><p>{customerReference(customer)}</p><p>Confirm that this customer belongs to the current platform workspace.</p></div>
         <button type="button" disabled={busy} onClick={() => {
           if (window.confirm(setup.root ? "Replace the bound customer? This removes the previous invoice snapshot and all its approvals." :
             "Bind " + customer.name + " to this workspace and discover its projects?")) {
