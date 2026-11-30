@@ -7,7 +7,7 @@
 .mi-finance { min-width:0; display:grid; gap:14px; }
 .nordic.secure-shell .mi-finance-heading { display:flex; justify-content:space-between; padding:16px 20px; margin:0;
   border-radius:14px; border:1px solid #3d5e7b; background:linear-gradient(110deg,#102339,#163c59); color:#f3f7ff; }
-.mi-finance-heading h2 { margin:3px 0; font-size:clamp(1.45rem,2.8vw,2rem); line-height:1.15; }
+.nordic.secure-shell .mi-finance-heading h2 { color:#f3f7ff; margin:3px 0; font-size:clamp(1.45rem,2.8vw,2rem); line-height:1.15; }
 .mi-finance-heading p { margin:0; color:#aecdde; font-size:.8rem; font-weight:650; }
 .mi-finance-heading span { color:#c1d5e7; font-size:.85rem; }
 .mi-finance-heading > svg { color:#f4cc73; flex:none; }
@@ -32,7 +32,7 @@
 .mi-finance-chart ul { list-style:none; padding:0; margin:5px 0 0; min-width:0; }
 .nordic.secure-shell .mi-finance-chart button {
   margin:0; display:grid; grid-template-columns:minmax(0,1fr) auto; width:100%; min-width:0; gap:4px 8px; padding:6px 7px;
-  color:var(--mi-ink); background:transparent; border-radius:6px; text-align:start; font-size:.81rem; min-height:36px; }
+  color:var(--mi-ink); background:transparent; border-radius:6px; text-align:start; font-size:.81rem; min-height:36px; border:1px solid var(--mi-line); }
 .nordic.secure-shell .mi-finance-chart button:hover,.nordic.secure-shell .mi-finance-chart button:focus-visible {
   background:var(--mi-background); color:var(--mi-ink); }
 .mi-finance-chart button span { overflow-wrap:anywhere; }
@@ -51,13 +51,13 @@
 .mi-qbo-management > summary { padding:9px 2px; cursor:pointer; font-weight:650; }
 .mi-qbo-management > div { display:grid; gap:8px; padding-bottom:8px; }
 .mi-invoice-display,.mi-invoice-filter-chips { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
-.nordic.secure-shell .mi-invoice-filter-chips button {
+.nordic.secure-shell .mi-invoices .mi-invoice-filter-chips button {
   margin:0; min-height:36px; border:1px solid var(--mi-line); background:var(--mi-surface); color:var(--mi-ink);
   border-radius:999px; padding:6px 9px; font-size:.85rem; transition:background .16s,border-color .16s; }
 .nordic.secure-shell .mi-invoice-filter-chips button[aria-pressed="true"] {
   background:#153a59; border-color:#517893; color:white; }
-.mi-invoice-filter-chips b { color:inherit; opacity:.9; margin-inline-start:2px; }
-.mi-invoice-register > .mi-invoice-filters { display:grid; width:100%; grid-template-columns:repeat(auto-fit,minmax(min(100%,140px),1fr)); gap:8px; margin:10px 0; }
+.mi-invoice-filter-chips b { color:inherit; opacity:.9; margin-inline-start:5px; padding-inline-start:5px; border-inline-start:1px solid currentColor; }
+.mi-invoice-register > .mi-invoice-filters { display:grid; width:100%; grid-template-columns:repeat(auto-fit,minmax(min(100%,156px),1fr)); gap:8px; margin:10px 0; }
 .nordic.secure-shell .mi-invoice-register .mi-invoice-filters label { margin:0; }
 .mi-invoice-filters .mi-invoice-search { grid-column:span 2; }
 .mi-invoice-active-filters { display:flex; flex-wrap:wrap; gap:5px; color:var(--mi-muted); }
@@ -79,7 +79,14 @@
 .mi-invoice-table .mi-invoice-approval { flex-direction:column; align-items:flex-start; gap:4px; }
 .mi-invoice-table .mi-invoice-document { margin-bottom:5px; }
 .mi-invoice-card-grid { grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr)); }
-.nordic.secure-shell .mi-invoice-card-grid .mi-invoice-row { grid-template-columns:minmax(0,1fr); align-content:start; }
+.nordic.secure-shell .mi-invoice-card-grid .mi-invoice-row {
+  grid-template-columns:minmax(0,1fr); align-content:start; margin:0; padding:12px;
+  background:var(--mi-background); color:var(--mi-ink); border:1px solid var(--mi-line); border-radius:12px;
+}
+.mi-invoice-identity small { display:block; margin-block-start:3px; }
+.nordic.secure-shell .mi-invoice-document button { display:inline-flex; align-items:center; gap:5px; margin:0; }
+.nordic.secure-shell .mi-invoice-approval summary { padding:4px 0; }
+.nordic.secure-shell .mi-invoice-approval button { margin:2px 0 0; }
 .mi-invoice-document { display:flex; align-items:center; }
 .mi-invoice-document small { color:var(--mi-muted); }
 .mi-project-invoices { display:grid; gap:10px; border:1px solid var(--mi-line); border-radius:12px; padding:12px; background:var(--mi-surface); min-width:0; }
@@ -91,16 +98,18 @@
 .mi-project-invoice-list { display:grid; gap:6px; padding:0; margin:0; list-style:none; }
 .mi-project-invoice-list li { display:flex; gap:5px 14px; flex-wrap:wrap; align-items:center; border-top:1px solid var(--mi-line); padding:5px 0; }
 .mi-project-invoice-list li>div:first-child { flex:1 1 12rem; min-width:0; display:grid; }
-dialog.mi-invoice-pdf { width:min(950px,calc(100% - 20px)); max-width:none; max-height:calc(100dvh - 20px); padding:12px; overflow:auto;
+.nordic.secure-shell dialog.mi-invoice-pdf { box-sizing:border-box; width:min(950px,calc(100% - 20px)); max-width:none; max-height:calc(100dvh - 20px); padding:12px; overflow:auto;
   color:var(--mi-ink); background:var(--mi-surface); border:1px solid var(--mi-line); border-radius:14px; }
-dialog.mi-invoice-pdf[data-full="true"] { width:calc(100% - 12px); height:calc(100dvh - 12px); }
+.nordic.secure-shell dialog.mi-invoice-pdf[data-full="true"] { width:calc(100% - 12px); max-width:none; height:calc(100dvh - 12px); }
+.nordic.secure-shell dialog.mi-invoice-pdf[data-full="true"][open] { display:grid; grid-template-rows:auto minmax(0,1fr) auto; }
+.mi-invoice-pdf[data-full="true"] .mi-invoice-pdf-sheet { height:auto; min-height:0; }
 dialog.mi-invoice-pdf::backdrop { background:rgba(8,15,22,.78); }
 .nordic.secure-shell .mi-invoice-pdf header,.mi-invoice-pdf footer { display:flex; align-items:center; flex-wrap:wrap; gap:5px; padding:5px 0; }
 .mi-invoice-pdf header>div { flex:1 1 13rem; }
 .mi-invoice-pdf h3,.mi-invoice-pdf p { margin:0; }
 .mi-invoice-pdf-sheet { min-height:170px; min-width:0; height:min(62dvh,650px); overflow:auto; background:#182838; padding:8px; border-radius:8px; color:white; }
 .mi-invoice-pdf-sheet canvas { display:block; margin-inline:auto; }
-.mi-invoice-pdf-controls { display:flex; align-items:center; flex-wrap:wrap; font-size:.85rem; }
+.mi-invoice-pdf-controls { display:flex; align-items:center; flex-wrap:wrap; gap:4px; font-size:.85rem; }
 .mi-invoice-print-pages { display:none; }
 @media print {
   body.mi-print-invoice > :not(.mi-invoice-print-pages) { display:none !important; }
@@ -108,7 +117,7 @@ dialog.mi-invoice-pdf::backdrop { background:rgba(8,15,22,.78); }
   body.mi-print-invoice .mi-invoice-print-pages canvas { display:block; max-width:100%; max-height:93vh; object-fit:contain; break-after:page; }
   body.mi-print-invoice .mi-invoice-print-pages canvas:last-child { break-after:auto; }
 }
-@media(max-width:480px) { .mi-invoice-filters .mi-invoice-search { grid-column:1/-1; } }
+@media(max-width:480px) { .mi-invoice-filters .mi-invoice-search { grid-column:1/-1; } .mi-invoice-pdf-controls { width:100%; } }
 @media(prefers-reduced-motion:reduce) {
   .mi-finance-track i { animation:none; }
   .nordic.secure-shell :is(.mi-finance-kpis,.mi-invoice-filter-chips) button { transition:none; transform:none; }

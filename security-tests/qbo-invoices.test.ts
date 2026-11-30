@@ -413,6 +413,7 @@ test("invoice lifecycle and responsive workspaces use the restricted production 
       assert.equal((await call("client", "/discovery", { action: "search", realm: "123", term: "Zagimē", page: 1 })).status, 403);
       await page.getByRole("button", { name: "Sync invoices" }).click();
       await page.getByText("13 invoices synced from QuickBooks Online.").waitFor();
+      if (await page.locator(".mi-qbo-management[open]").count()) await manageQbo.click();
       const reconciled = await (await call("owner")).json();
       assert.equal(reconciled.invoices.length, 13);
       assert.equal(reconciled.invoices.filter((row: { classification: string }) => row.classification === "verification").length, 9);
@@ -425,6 +426,7 @@ test("invoice lifecycle and responsive workspaces use the restricted production 
       await page.getByLabel("Invoice 1024", { exact: true }).waitFor();
       assert.equal(await page.getByRole("navigation", { name: "Morris workspace sections" }).getByRole("button", { name: "Invoices" }).getAttribute("aria-description"), "3 outstanding");
       await page.evaluate(() => window.scrollTo(0, 0));
+      assert.equal(await page.getByRole("heading", { name: "Invoice overview" }).evaluate(node => getComputedStyle(node).color), "rgb(243, 247, 255)");
       await page.screenshot({ path: join(evidence, "staff-1440-light.png"), fullPage: true, animations: "disabled" });
       const aligned = await page.evaluate(() => {
         const sidebar = document.querySelector(".mi-workspace-sidebar")!.getBoundingClientRect();
@@ -466,6 +468,7 @@ test("invoice lifecycle and responsive workspaces use the restricted production 
       await invoiceViewer.getByRole("button", { name: "Zoom in" }).click();
       await invoiceViewer.getByText("125%").waitFor();
       await invoiceViewer.getByRole("button", { name: "Full-screen preview" }).click();
+      assert.ok((await invoiceViewer.boundingBox())!.width >= 1300);
       await page.screenshot({ path: join(evidence, "qbo-original-pdf-1440.png"), animations: "disabled" });
       await reviewedPdf.click();
       for (const number of ["1024", "1030"]) {
@@ -542,6 +545,7 @@ test("invoice lifecycle and responsive workspaces use the restricted production 
       await portal.screenshot({ path: join(evidence, "client-768-light.png"), fullPage: true, animations: "disabled" });
       for (const appearance of ["light", "dark"] as const) {
         await portal.emulateMedia({ colorScheme: appearance, reducedMotion: "reduce" });
+        await portal.locator("[data-theme=" + appearance + "]").first().waitFor();
         for (const [width, height] of [[1440, 900], [768, 1024], [390, 844]]) {
           await portal.setViewportSize({ width, height });
           assert.ok(await portal.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
