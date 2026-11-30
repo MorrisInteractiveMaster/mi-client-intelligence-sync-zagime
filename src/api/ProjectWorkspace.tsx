@@ -43,6 +43,7 @@ import { WorkspaceBanner } from "./WorkspaceToolbar";
 import { WorkspaceNavigation, type WorkspaceGroup } from "./WorkspaceNavigation";
 import { ReceiptText } from "lucide-react";
 import { Invoices, useInvoices, invoiceNavNotice } from "./Invoices";
+import { invoiceProjectScope, ProjectInvoices } from "./ProjectInvoices";
 import { DepartmentWorkspace } from "./DepartmentWorkspace";
 import { navigatePlatform } from "./portal-location";
 import {
@@ -611,6 +612,9 @@ export function ProjectStaffWorkspace({
         onSelect={id => { if (permit()) portalNavigate({ staff: "management", managed: id ?? null }); }}
         onSetup={id => { if (permit()) portalNavigate({ staff: "projects", managed: null, editor: id }); }}
         onSaved={() => setEpoch(value => value + 1)} />}
+      {area === "management" && managed && allProjects.some(project => project.id === managed) && <ProjectInvoices
+        client={client} tenant={tenant} staff view={invoiceModel.view}
+        scope={invoiceProjectScope(managed, allProjects.map(project => ({ id: project.id, parentId: project.delivery?.parentId })))} />}
       {area === "management" && managed && deleteAction(managed)}
       {area === "directory" && <DeliveryDirectory client={client} tenant={tenant} portfolio={portfolio} revision={page.revision} onSaved={() => setEpoch(value => value + 1)} onDenied={onDenied} />}
       {area === "directory" && <div className="mi-related-settings"><button type="button" className="secure-secondary" onClick={() => openConfiguration("directory")}>Manage directory records</button></div>}
@@ -717,6 +721,8 @@ export function ProjectStaffWorkspace({
             onClick={() => portalNavigate({ engagements: location.has("engagements") ? null : "1", engagement: null, "service-area": null })}>By Parent Project</button>
         </div>}
         {area === "projects" && location.has("engagements") && <EngagementOverview month={month} projects={allProjects} areas={portfolio?.areas}
+          invoiceSection={id => <ProjectInvoices client={client} tenant={tenant} staff view={invoiceModel.view}
+            scope={invoiceProjectScope(id, allProjects.map(project => ({ id: project.id, parentId: project.delivery?.parentId })))} />}
           onOpen={id => portalNavigate({ staff: "projects", editor: id, engagements: null, engagement: null, "service-area": null })} />}
         {area === "projects" && publicationReview && <PublicationReview projects={allProjects} client={client} tenant={tenant}
           revision={page.revision} onClose={() => setPublicationReview(false)} onSaved={refresh} />}

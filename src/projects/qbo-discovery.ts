@@ -14,6 +14,7 @@ export type QboDiscoveryProgress = {
   pages: number; examined: number; discovered: number; error?: string;
 };
 export const qboDiscoveryMessages: Record<string, string> = {
+  qbo_invoice_pdf_unavailable: "The original invoice PDF is temporarily unavailable. Try again or ask Morris to refresh and review it.",
   qbo_customer_search_expired: "This search checkpoint expired. Start the search again.",
   qbo_customer_search_changed: "The QuickBooks customer inventory changed during paging. Start a new search to check the current inventory.",
   qbo_customer_invalid: "QuickBooks could not verify the selected top-level customer. Search again and confirm the correct customer.",

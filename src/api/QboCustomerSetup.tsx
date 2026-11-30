@@ -257,7 +257,7 @@ export function QboCustomerSetup({ client, tenant, setup, reload, month, onDisco
       <summary><FolderKanban size={18} aria-hidden="true" /> Discovered projects and jobs <b>{setup.projects.length}</b></summary>
       <p>Exact work-order matches are suggestions. Linked platform projects keep their existing visibility and QuickBooks Time mappings.</p>
       {!setup.native && <p>Projects stored only as native QuickBooks projects need the optional Intuit Projects permission for verification.</p>}
-      {setup.held ? <p role="status">{setup.held} invoice{setup.held === 1 ? " has" : "s have"} project references that could not be verified. These invoices are excluded from the register.</p> : null}
+      {setup.held ? <p role="status">{setup.held} invoice{setup.held === 1 ? " has" : "s have"} project details that still need review. These invoices appear in the staff register and remain private.</p> : null}
       {setup.projects.length > 8 && <label>Find a discovered project<input type="search" value={projectFilter} onChange={event => setProjectFilter(event.target.value)} /></label>}
       {!visible.length && <p>{setup.projects.length ? "No matches." : "QuickBooks returned no descendants for this customer."}</p>}
       <ul>

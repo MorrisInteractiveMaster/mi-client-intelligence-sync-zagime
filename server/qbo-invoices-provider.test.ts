@@ -67,7 +67,7 @@ test("queries Invoice only, pages exact verified customer IDs and rejects unrela
     const page = query.includes("'400'") && query.includes("startposition 1 ") ?
       Array.from({ length: 100 }, (_, i) => ({ ...row, Id: String(i + 1) })) :
       query.includes("'400'") ? [{ ...row, Id: "101" }] : [{ ...row, Id: "102", CustomerRef: { value: "401" } }];
-    return Response.json({ QueryResponse: { Invoice: page, startPosition: 1, maxResults: page.length } });
+    return Response.json({ QueryResponse: { Invoice: page, startPosition: Number(/startposition (\d+)/.exec(query)![1]), maxResults: page.length } });
   });
   assert.equal((await mock.invoices("synthetic")).length, 102);
   assert.deepEqual(requests, [
@@ -80,4 +80,35 @@ test("queries Invoice only, pages exact verified customer IDs and rejects unrela
     { ...row, CustomerRef: { value: "401" } },
   ] } })).invoices("x"), /scope mismatch/);
   await assert.rejects(new QboInvoicesProvider(config, async () => Response.json({ QueryResponse: { Invoice: [row, row] } })).invoices("x"), /paging/);
+});
+
+test("resolves native and child job project refs, retaining unresolved ownership for review", () => {
+  const refs = { keys: new Set(["job:401", "project:351"]), aliases: new Map([["WO1267.1", "job:401"]]) };
+  const scope = { ...config, mappings: [] };
+  assert.deepEqual(projectInvoice(row, scope, refs)?.sourceProjects, ["job:401", "project:351"]);
+  const job = projectInvoice({ ...row, ProjectRef: { value: "401" }, Line: [] }, scope, refs)!;
+  assert.deepEqual(job.sourceProjects, ["job:401"]);
+  assert.equal(job.unverifiedProjects, false);
+  const unresolved = projectInvoice({ ...row, ProjectRef: { value: "888" }, Line: [] }, scope, refs)!;
+  assert.equal(unresolved.unverifiedProjects, true);
+  assert.equal(unresolved.balance, 9511);
+  assert.deepEqual(unresolved.sourceProjects, ["project:888"]);
+  const direct = projectInvoice({ ...row, ProjectRef: undefined, Line: [] }, scope, refs)!;
+  assert.deepEqual(direct.sourceProjects, []);
+  assert.equal(direct.unverifiedProjects, false);
+  assert.notEqual(projectInvoice({ ...row, PrivateNote: "edited" }, scope, refs)?.documentRevision,
+    projectInvoice(row, scope, refs)?.documentRevision);
+});
+test("rejects truncated pages and invalid provider PDF documents", async () => {
+  const truncated = new QboInvoicesProvider(config, async () => Response.json({ QueryResponse: {
+    Invoice: [row], maxResults: 1, totalCount: 2,
+  } }));
+  await assert.rejects(truncated.invoices("test"), /Invalid QBO invoice response/);
+  for (const [content, length, payload] of [["text/plain", "8", "%PDF-1.7"], ["application/pdf", "12582913", "%PDF-1.7"],
+    ["application/pdf", "8", "not-pdf"]]) {
+    const invalid = new QboInvoicesProvider(config, async () => new Response(payload, {
+      headers: { "content-type": content, "content-length": length },
+    }));
+    await assert.rejects(invalid.invoicePdf("test", "700", AbortSignal.timeout(1000)), /qbo_invoice_pdf_unavailable/);
+  }
 });

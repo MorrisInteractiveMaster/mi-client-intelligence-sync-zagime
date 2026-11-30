@@ -136,9 +136,23 @@ export function apiServer(
         const cancel = () => disconnected.abort();
         res.once("close", cancel);
         try {
-          const result = (invoices && await invoiceRequest(invoices, options.projects, req, () => body(req))) ??
+          const result = (invoices && await invoiceRequest(invoices, options.projects, req, () => body(req), disconnected.signal)) ??
             await projectRequest(options.projects, req, () => body(req), options.time, disconnected.signal);
-          if (!res.destroyed) return send(res, result.status, result.body);
+          if (res.destroyed) return;
+          if ("pdf" in result && Buffer.isBuffer(result.pdf)) {
+            res.writeHead(200, {
+              "content-type": "application/pdf",
+              "content-length": result.pdf.length,
+              "content-disposition": (result.attachment ? "attachment" : "inline") + '; filename="quickbooks-invoice.pdf"',
+              "cache-control": "private, no-store",
+              "content-security-policy": "default-src 'none'; frame-ancestors 'none'; sandbox",
+              "x-content-type-options": "nosniff",
+              ...(result.proof && { "x-invoice-pdf-review": result.proof }),
+            });
+            res.end(result.pdf);
+            return;
+          }
+          return send(res, result.status, result.body);
           return;
         } finally {
           res.off("close", cancel);

@@ -18,7 +18,26 @@ import { QboInvoicesProvider } from "../server/qbo-invoices-provider";
 import { projectView, type Project } from "../src/projects/model";
 import { restrictQboFirestore } from "./qbo-firestore-role";
 
-test("invoice lifecycle and responsive workspaces use the restricted production Firestore permissions", { timeout: 160_000 }, async () => {
+function pdfFixture() {
+  const content = "BT /F1 22 Tf 55 702 Td (Synthetic QuickBooks invoice) Tj ET\n";
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    "<< /Length " + content.length + " >>\nstream\n" + content + "endstream",
+  ];
+  let text = "%PDF-1.4\n";
+  const offsets = objects.map((object, index) => {
+    const offset = text.length;
+    text += (index + 1) + " 0 obj\n" + object + "\nendobj\n";
+    return offset;
+  });
+  return Buffer.from(text + "xref\n0 6\n0000000000 65535 f \n" +
+    offsets.map(offset => String(offset).padStart(10, "0") + " 00000 n \n").join("") +
+    "trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n" + text.length + "\n%%EOF\n");
+}
+
+test("invoice lifecycle and responsive workspaces use the restricted production Firestore permissions", { timeout: 220_000 }, async () => {
   const runtime = firebaseRuntime("emulator", "demo-mi-security", "mi-client-staging");
   const tenant = "synthetic-invoice-browser";
   const directory = await mkdtemp(join(tmpdir(), "mi-qbo-invoices-"));
@@ -50,7 +69,7 @@ test("invoice lifecycle and responsive workspaces use the restricted production 
   const store = new ProjectStore(runtime.db, "owner");
   const projects = new ProjectBackend(store, { async verify(value) {
     const subject = value.slice(7);
-    return { subject, issuer: "fixture", audience: "fixture", expiresAt: now() + 60_000, disabled: subject === "disabled-staff", revoked: false,
+    return { subject, issuer: "fixture", audience: "fixture", expiresAt: now() + (subject === "expired" ? -1 : 60_000), disabled: subject === "disabled-staff", revoked: false,
       ...(["owner", "staff", "disabled-staff"].includes(subject) ? { corporatePolicy: true, staffTenantId: tenant } : {}),
       ...(subject === "other-staff" && { corporatePolicy: true, staffTenantId: "unrelated-tenant" }) };
   } }, { issuer: "fixture", audience: "fixture", now });
@@ -63,7 +82,12 @@ test("invoice lifecycle and responsive workspaces use the restricted production 
   const next = { ...fixture, Id: "3", DocNumber: "1030", TotalAmt: 2100, Balance: 2100, DueDate: "2026-12-04", Line: [] };
   let queryBarrier: Promise<void> | undefined;
   let reportQuery: (() => void) | undefined;
-  let fixtureRows = [fixture, paid, next, unmapped], refreshes = 0, grants = 0, disconnected = false, upstreamFailure = false, revokeFailure = false;
+  const unresolved = Array.from({ length: 9 }, (_, index) => ({
+    ...fixture, Id: String(51 + index), DocNumber: String(5000 + index), ProjectRef: { value: "700" + index },
+    Balance: 0, TxnDate: "2026-02-01",
+  }));
+  let pdfChanged = false, pdfMoved = false, pdfRequests = 0;
+  let fixtureRows = [fixture, paid, next, unmapped, ...unresolved], refreshes = 0, grants = 0, disconnected = false, upstreamFailure = false, revokeFailure = false;
   const customers = [
     { Id: "600", DisplayName: "Zagimē Synthetic Nation", Active: true },
     { Id: "601", DisplayName: "WO1267 — Regular consulting", Job: true, ParentRef: { value: "600" }, Active: true },
@@ -121,6 +145,19 @@ test("invoice lifecycle and responsive workspaces use the restricted production 
       assert.match(String(init?.body), /query InvoiceProjects/);
       return Response.json({ data: { projectManagementProjects: { pageInfo: { hasNextPage: false }, edges: native.map(node => ({ node })) } } });
     }
+    const documentRequest = /\/invoice\/(\d+)(\/pdf)?$/.exec(url.pathname);
+    if (documentRequest) {
+      assert.equal(new Headers(init?.headers).get("authorization"), "Bearer synthetic-access");
+      const row = fixtureRows.find(row => row.Id === documentRequest[1]);
+      if (!row) return new Response(null, { status: 404 });
+      if (documentRequest[2]) {
+        assert.equal(new Headers(init?.headers).get("accept"), "application/pdf");
+        pdfRequests++;
+        return new Response(new Uint8Array(pdfFixture()), { headers: { "content-type": "application/pdf" } });
+      }
+      return Response.json({ Invoice: { ...row, ...(pdfChanged && { PrivateNote: "Changed by provider" }),
+        ...(pdfMoved && { CustomerRef: { value: "900" } }) } });
+    }
     const query = url.searchParams.get("query")!;
     if (query.includes("from Customer")) {
       if (!query.includes("orderby FullyQualifiedName")) {
@@ -173,6 +210,8 @@ test("invoice lifecycle and responsive workspaces use the restricted production 
     fetch(origin + "/api/v2/tenants/" + scope + "/invoices" + action, { headers: {
       Authorization: "Bearer " + role, ...(body && { "Content-Type": "application/json" }),
     }, ...(body && { method: "POST", body: JSON.stringify(body) }) });
+  const invoicePdf = (role: string, id: string, intent = "view", scope = tenant) =>
+    call(role, "/" + id + "/pdf?intent=" + intent, undefined, scope);
   const scheduled = (role = "synthetic-schedule") => fetch(origin + invoiceSchedulePath, { method: "POST", headers: { Authorization: "Bearer " + role } });
   try {
     assert.equal((await scheduled("owner")).status, 401);
@@ -195,6 +234,7 @@ test("invoice lifecycle and responsive workspaces use the restricted production 
       loader: { ".woff2": "file", ".woff": "file" },
     });
     await writeFile(join(directory, "index.html"), '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/test.css"><div id="root"></div><script src="/test.js" defer></script></html>');
+    await cp(resolve("node_modules/pdfjs-dist/build/pdf.worker.min.mjs"), join(directory, "pdf.worker.min.mjs"));
     await cp(resolve("public/branding"), join(directory, "branding"), { recursive: true });
     for (const ext of ["html", "js"]) await cp(resolve("public/qbo-invoice-callback." + ext), join(directory, "qbo-invoice-callback." + ext));
     assert.equal((await call("stranger")).status, 403);
@@ -341,6 +381,9 @@ test("invoice lifecycle and responsive workspaces use the restricted production 
       assert.equal((await (await call("client")).json()).freshness, "unavailable");
       const grantsBeforeResume = grants;
       await setup.getByRole("button", { name: "Retry discovery" }).click();
+      await page.locator(".mi-qbo-management:not([open])").waitFor();
+      const manageQbo = page.getByText("Manage QuickBooks connection and project mappings", { exact: true });
+      await manageQbo.click();
       await setup.getByText("5 discovered projects and jobs · 0 linked").waitFor();
       assert.equal(grants, grantsBeforeResume, "resuming a persisted checkpoint uses the existing OAuth grant");
       assert.equal((await connectionRef.get()).get("setup.pendingDiscovery"), null);
@@ -364,14 +407,26 @@ test("invoice lifecycle and responsive workspaces use the restricted production 
       const draft = page.getByRole("form", { name: "Create a project" });
       assert.equal(await draft.getByRole("textbox", { name: "Project name" }).inputValue(), "WO1267.1 — Historical review");
       await draft.getByRole("button", { name: "Cancel", exact: true }).click();
+      await page.locator(".mi-qbo-management:not([open])").waitFor();
+      await manageQbo.click();
       await setup.getByText("5 discovered projects and jobs · 2 linked").waitFor();
       assert.equal((await call("client", "/discovery", { action: "search", realm: "123", term: "Zagimē", page: 1 })).status, 403);
       await page.getByRole("button", { name: "Sync invoices" }).click();
-      await page.getByText("4 invoices synced from QuickBooks Online.").waitFor();
+      await page.getByText("13 invoices synced from QuickBooks Online.").waitFor();
+      if (await page.locator(".mi-qbo-management[open]").count()) await manageQbo.click();
+      const reconciled = await (await call("owner")).json();
+      assert.equal(reconciled.invoices.length, 13);
+      assert.equal(reconciled.invoices.filter((row: { classification: string }) => row.classification === "verification").length, 9);
+      assert.equal(reconciled.invoices.find((row: { id: string }) => row.id === "4").classification, "direct");
+      assert.equal(reconciled.invoices.find((row: { id: string }) => row.id === "1").classification, "project");
+      assert.equal(reconciled.invoices.reduce((total: number, row: { balance: number }) => total + row.balance, 0), 1_370_000);
+      const unresolvedRow = reconciled.invoices.find((row: { id: string }) => row.id === "51");
+      assert.equal((await call("staff", "/approval", { id: "51", revision: unresolvedRow.approval.revision, approved: true })).status, 400);
       assert.deepEqual(new Set(queriedCustomers), new Set(["600", "601", "602", "604", "605"]));
-      await page.getByRole("article", { name: "Invoice 1024" }).waitFor();
+      await page.getByLabel("Invoice 1024", { exact: true }).waitFor();
       assert.equal(await page.getByRole("navigation", { name: "Morris workspace sections" }).getByRole("button", { name: "Invoices" }).getAttribute("aria-description"), "3 outstanding");
       await page.evaluate(() => window.scrollTo(0, 0));
+      assert.equal(await page.getByRole("heading", { name: "Invoice overview" }).evaluate(node => getComputedStyle(node).color), "rgb(243, 247, 255)");
       await page.screenshot({ path: join(evidence, "staff-1440-light.png"), fullPage: true, animations: "disabled" });
       const aligned = await page.evaluate(() => {
         const sidebar = document.querySelector(".mi-workspace-sidebar")!.getBoundingClientRect();
@@ -388,19 +443,41 @@ test("invoice lifecycle and responsive workspaces use the restricted production 
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
         await page.screenshot({ path: join(evidence, "staff-" + width + "-light.png"), fullPage: true, animations: "disabled" });
       }
+      await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
+      for (const [width, height] of [[1440, 900], [768, 1024], [390, 844]]) {
+        await page.setViewportSize({ width, height });
+        await page.evaluate(() => window.scrollTo(0, 0));
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+        await page.screenshot({ path: join(evidence, "staff-" + width + "-dark.png"), fullPage: true, animations: "disabled" });
+      }
+      await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });
       await page.setViewportSize({ width: 1440, height: 900 });
       assert.deepEqual((await (await call("client")).json()).invoices, []);
       assert.equal((await call("owner", "/callback", { realm: "123", state, code: "synthetic-code" })).status, 403);
       const connection = (await root.collection("invoiceIntegration").doc("connection").get()).data()!;
       assert.equal(typeof connection.token, "string");
       assert.doesNotMatch(JSON.stringify(connection), /synthetic-refresh/);
+      assert.equal((await invoicePdf("client", "1")).status, 403);
+      assert.equal((await invoicePdf("expired", "1")).status, 401);
+      const staffInvoice = page.getByLabel("Invoice 1024", { exact: true });
+      await staffInvoice.getByRole("button", { name: "View invoice" }).click();
+      const invoiceViewer = page.getByRole("dialog", { name: /Invoice 1024/ });
+      const reviewedPdf = invoiceViewer.getByRole("button", { name: "Mark original PDF reviewed" });
+      await reviewedPdf.waitFor();
+      await invoiceViewer.getByRole("img", { name: "Invoice page 1 of 1" }).waitFor();
+      await invoiceViewer.getByRole("button", { name: "Zoom in" }).click();
+      await invoiceViewer.getByText("125%").waitFor();
+      await invoiceViewer.getByRole("button", { name: "Full-screen preview" }).click();
+      assert.ok((await invoiceViewer.boundingBox())!.width >= 1300);
+      await page.screenshot({ path: join(evidence, "qbo-original-pdf-1440.png"), animations: "disabled" });
+      await reviewedPdf.click();
       for (const number of ["1024", "1030"]) {
         page.once("dialog", dialog => dialog.accept());
-        const row = page.getByRole("article", { name: "Invoice " + number });
+        const row = page.getByLabel("Invoice " + number, { exact: true });
         await row.getByRole("button", { name: "Approve for client" }).click();
         await row.getByText("Approved for client", { exact: true }).waitFor();
       }
-      const unlinkedRow = page.getByRole("article", { name: "Invoice 1031" });
+      const unlinkedRow = page.getByLabel("Invoice 1031", { exact: true });
       const unlinked = (await (await call("owner")).json()).invoices.find((row: { number: string }) => row.number === "1031");
       const explicit = { id: unlinked.id, revision: unlinked.approval.revision, approved: true };
       assert.equal((await call("owner", "/approval", explicit)).status, 400);
@@ -419,14 +496,45 @@ test("invoice lifecycle and responsive workspaces use the restricted production 
       await client.addInitScript(() => { Reflect.set(window, "__role", "client"); });
       const portal = await client.newPage();
       await portal.goto(origin + "/clients/zagime/invoices");
-      await portal.getByRole("article", { name: "Invoice 1024" }).getByText("Due today").waitFor();
+      await portal.getByLabel("Invoice 1024", { exact: true }).getByText("Due today").waitFor();
       await portal.setViewportSize({ width: 1440, height: 900 });
       await portal.screenshot({ path: join(evidence, "client-1440-light.png"), fullPage: true, animations: "disabled" });
       await portal.setViewportSize({ width: 768, height: 1024 });
       assert.equal(await portal.getByRole("button", { name: "Sync invoices" }).count(), 0);
       const published = await (await call("client")).json();
       assert.doesNotMatch(JSON.stringify(published), /QBO-PRIVATE-NOTE|Synthetic private customer|approval|customerId|connected|configured|token|audience|sourceProjects|setup/);
-      assert.notEqual(published.invoices.find((r: { number: string }) => r.number === "1024").id, "1");
+      const protectedId = published.invoices.find((r: { number: string }) => r.number === "1024").id;
+      assert.notEqual(protectedId, "1");
+      assert.equal((await invoicePdf("limited", protectedId)).status, 403);
+      assert.equal((await invoicePdf("client", protectedId, "view", "unrelated-tenant")).status, 403);
+      const approvedPdf = await invoicePdf("client", protectedId, "download");
+      assert.equal(approvedPdf.status, 200);
+      assert.equal(approvedPdf.headers.get("cache-control"), "private, no-store");
+      assert.match(approvedPdf.headers.get("content-disposition")!, /^attachment/);
+      assert.deepEqual(Buffer.from(await approvedPdf.arrayBuffer()), pdfFixture());
+      assert.equal(approvedPdf.headers.get("x-invoice-pdf-review"), null);
+      assert.equal((await invoicePdf("client", protectedId, "print")).status, 200);
+      const initialRequests = pdfRequests;
+      pdfMoved = true;
+      assert.equal((await invoicePdf("client", protectedId)).status, 409);
+      pdfMoved = false; pdfChanged = true;
+      assert.equal((await invoicePdf("client", protectedId)).status, 409);
+      pdfChanged = false;
+      assert.equal(pdfRequests, initialRequests);
+      const verified = reconciled.invoices.find((row: { id: string }) => row.id === "1");
+      const review = (await invoicePdf("staff", "1")).headers.get("x-invoice-pdf-review");
+      assert.ok(review);
+      assert.equal((await call("staff", "/approval", { id: "1", revision: verified.approval.revision, approved: false })).status, 200);
+      assert.equal((await invoicePdf("client", protectedId)).status, 403);
+      assert.equal((await call("staff", "/approval", { id: "1", revision: verified.approval.revision, approved: true, pdfReview: review })).status, 200);
+      const financial = portal.getByRole("region", { name: "Financial intelligence" });
+      await financial.getByRole("button", { name: /^Due today/ }).first().click();
+      await portal.getByText("1 matching invoice · 2 total").waitFor();
+      await portal.getByRole("button", { name: "Clear filters" }).click();
+      await portal.getByRole("button", { name: "Cards", exact: true }).click();
+      await portal.getByLabel("Search invoices").fill("regular consulting");
+      await portal.getByText("1 matching invoice · 2 total").waitFor();
+      await portal.getByRole("button", { name: "Clear filters" }).click();
       await portal.getByLabel("Payment status").selectOption("partiallyPaid");
       await portal.getByText("1 matching invoice · 2 total").waitFor();
       await portal.getByLabel("Project", { exact: true }).selectOption(p2);
@@ -435,6 +543,25 @@ test("invoice lifecycle and responsive workspaces use the restricted production 
       await portal.reload();
       await portal.getByText("1 matching invoice · 2 total").waitFor();
       await portal.screenshot({ path: join(evidence, "client-768-light.png"), fullPage: true, animations: "disabled" });
+      for (const appearance of ["light", "dark"] as const) {
+        await portal.emulateMedia({ colorScheme: appearance, reducedMotion: "reduce" });
+        await portal.locator("[data-theme=" + appearance + "]").first().waitFor();
+        for (const [width, height] of [[1440, 900], [768, 1024], [390, 844]]) {
+          await portal.setViewportSize({ width, height });
+          assert.ok(await portal.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+          await portal.screenshot({ path: join(evidence, "client-finance-" + width + "-" + appearance + ".png"), fullPage: true, animations: "disabled" });
+        }
+      }
+      await portal.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });
+      await portal.setViewportSize({ width: 768, height: 1024 });
+      const detailPortal = await client.newPage();
+      await detailPortal.goto(origin + "/clients/zagime/projects/" + p2);
+      const projectInvoices = detailPortal.getByRole("region", { name: "Project invoices" });
+      await projectInvoices.getByText("Invoice 1024", { exact: true }).waitFor();
+      await projectInvoices.getByText(/listed separately from project totals/).waitFor();
+      await projectInvoices.getByRole("button", { name: "View invoice" }).waitFor();
+      await detailPortal.screenshot({ path: join(evidence, "client-project-invoices-768.png"), fullPage: true, animations: "disabled" });
+      await detailPortal.close();
       for (const [engine, type] of [["firefox", firefox], ["webkit", webkit]] as const) {
         const mobile = await type.launch();
         try {
@@ -442,7 +569,7 @@ test("invoice lifecycle and responsive workspaces use the restricted production 
           await context.addInitScript(() => { Reflect.set(window, "__role", "client"); });
           const phone = await context.newPage();
           await phone.goto(origin + "/clients/zagime/invoices");
-          await phone.getByRole("article", { name: "Invoice 1024" }).waitFor();
+          await phone.getByLabel("Invoice 1024", { exact: true }).waitFor();
           assert.equal(await phone.locator(".platform-shell").getAttribute("data-theme"), "dark");
           assert.equal(await phone.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
           await phone.getByRole("button", { name: "Workspace navigation" }).click();
@@ -465,7 +592,7 @@ test("invoice lifecycle and responsive workspaces use the restricted production 
       fixtureRows = [{ ...fixture, Balance: 0 }, paid, next, unmapped];
       assert.equal((await scheduled()).status, 200);
       await portal.goto(origin + "/clients/zagime/invoices");
-      await portal.getByRole("article", { name: "Invoice 1024" }).getByText("Paid", { exact: true }).waitFor();
+      await portal.getByLabel("Invoice 1024", { exact: true }).getByText("Settled", { exact: true }).waitFor();
       assert.equal(await portal.locator('button[aria-label="Invoices"][aria-description]').count(), 0);
       await page.goto(origin + "/clients/zagime?month=2026-11&previewScope=" + key("client"));
       const previewMode = page.getByLabel("Preview mode");
@@ -513,6 +640,7 @@ test("invoice lifecycle and responsive workspaces use the restricted production 
     try {
       assert.equal((await call("owner", "/sync", {})).status, 409);
       assert.equal((await scheduled()).status, 409);
+      assert.equal((await invoicePdf("staff", "1")).status, 409);
     } finally { unblock(); }
     assert.equal((await scheduledSync).status, 200);
     queryBarrier = undefined;
@@ -613,7 +741,7 @@ test("invoice lifecycle and responsive workspaces use the restricted production 
     assert.equal((await call("staff", "/disconnect", { confirm: true })).status, 200);
     const audit = (await root.collection("invoiceAudit").get()).docs.map(doc => doc.data());
     for (const action of ["qbo-authorization-started", "qbo-invoices-connected", "qbo-company-confirmed", "qbo-customer-searched",
-      "qbo-customer-bound", "qbo-project-linked", "qbo-invoices-synced", "invoice-approved", "invoice-withdrawn", "qbo-invoices-disconnected"]) {
+      "qbo-customer-bound", "qbo-project-linked", "qbo-invoices-synced", "qbo-invoice-pdf-view", "invoice-approved", "invoice-withdrawn", "qbo-invoices-disconnected"]) {
       assert.ok(audit.some(item => item.actor === "staff" && item.action === action), action);
     }
     assert.equal(disconnected, true);
