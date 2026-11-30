@@ -206,3 +206,16 @@ test("a malformed candidate or inconsistent page cursor cannot verify an empty h
   envelope = { Customer: [null] };
   await assert.rejects(provider.descendantPage("token", "123", root, 1), { code: "qbo_discovery_validation" });
 });
+
+test("native inventory fails closed when a project changes ownership between pages", async () => {
+  let page = 0;
+  const provider = new QboDiscoveryProvider({ ...cfg, nativeProjects: true }, async () => {
+    page++;
+    const node = { id: "18", name: "A project", account: { id: "123" }, customer: { id: page === 1 ? "1" : "900" } };
+    return Response.json({ data: { projectManagementProjects: {
+      edges: [{ node }], pageInfo: { hasNextPage: page === 1, endCursor: "page-two" },
+    } } });
+  });
+  await assert.rejects(provider.projects("token", "123", new Set(["1"]), AbortSignal.timeout(5000)),
+    { code: "qbo_discovery_pagination" });
+});

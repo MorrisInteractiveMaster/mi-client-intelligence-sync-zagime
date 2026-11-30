@@ -351,7 +351,11 @@ export class QboDiscoveryProvider {
         seen.add(project.key);
         projects.push(project);
       }
-      for (const key of result.excludedProjects) excludedProjects.add(key);
+      for (const key of result.excludedProjects) {
+        if (seen.has(key)) throw new QboDiscoveryError("qbo_discovery_pagination", 409);
+        seen.add(key);
+        excludedProjects.add(key);
+      }
       if (!result.after) return { projects, excludedProjects: [...excludedProjects] };
       if (cursors.has(result.after)) throw new QboDiscoveryError("qbo_discovery_pagination", 409);
       cursors.add(result.after);

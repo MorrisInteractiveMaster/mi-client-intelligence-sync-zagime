@@ -72,6 +72,7 @@ type FinanceGrant = { projectIds: readonly string[]; tenantFinance: boolean; mem
 function customerOwnsInvoice(row: InvoiceSource, binding: Binding) {
   if (!sourceAllowed(row, binding) || row.conflictingProjects) return false;
   return !row.sourceProjects?.some(key => binding.blockedProjectKeys?.includes(key) ||
+    Object.hasOwn(binding.links, key) && !binding.projects.some(project => project.key === key) ||
     key.startsWith("job:") && !binding.customers.includes(key.slice(4)) ||
     key.startsWith("project:") && !numericQboId(key.slice(8)));
 }
@@ -638,8 +639,9 @@ export class QboInvoices {
       const native = await this.provider!.projectPage(access, realm, new Set(customers.map(row => row.id)),
         AbortSignal.timeout(10_000), cursors.at(-1));
       const projects = [...(pending.projects ?? []), ...native.projects];
-      const excludedProjects = [...new Set([...(pending.excludedProjects ?? []), ...native.excludedProjects])];
-      if (new Set(projects.map(row => row.key)).size !== projects.length || native.after && cursors.includes(native.after))
+      const excludedProjects = [...(pending.excludedProjects ?? []), ...native.excludedProjects];
+      const discoveredKeys = [...projects.map(row => row.key), ...excludedProjects];
+      if (new Set(discoveredKeys).size !== discoveredKeys.length || native.after && cursors.includes(native.after))
         throw new QboDiscoveryError("qbo_discovery_pagination", 409);
       if (projects.length + customers.length - 1 > 200 || native.after && cursors.length >= 19)
         throw new QboDiscoveryError("qbo_discovery_scope_limit", 422);
