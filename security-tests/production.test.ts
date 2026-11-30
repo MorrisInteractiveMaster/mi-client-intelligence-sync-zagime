@@ -11,6 +11,7 @@ import {
 import { initializeProductionTenant, provisionProjectClient, seedProjectSynthetic } from "../server/project-operator";
 import { ProjectStore } from "../server/project-workspace";
 import { configureTime } from "../server/time-config";
+import { key } from "../server/firestore-store";
 
 test("isolated production policy on local named Firestore: no fixtures, scoped clients, explicit publication and revocation", async () => {
   const saved = { ...process.env };
@@ -81,12 +82,17 @@ test("isolated production policy on local named Firestore: no fixtures, scoped c
     assert.deepEqual(await time.status(tenant, staff), { state: "disconnected", canManage: false, mappings: [] });
     await assert.rejects(time.status(tenant, client), /Forbidden/);
     await assert.rejects(reopened.page(tenant, client, "sources", { month: "2026-11", limit: 10 }), /Forbidden/);
+    const member = root.collection("memberships").doc(key(client.subject));
+    await member.update({ invoiceFinance: "tenant" });
+    assert.equal((await provisionProjectClient(db, auth, approval, true)).changed, false);
     await provisionProjectClient(db, auth, { ...approval, action: "revoke", projectIds: [] }, true);
+    assert.equal((await member.get()).get("invoiceFinance"), "project");
     await assert.rejects(reopened.report(tenant, client, "2026-11"), /Forbidden/);
     await provisionProjectClient(db, auth, { ...approval, projectIds: [other.id] }, true);
     assert.deepEqual((await reopened.report(tenant, client, "2026-11")).projects.map(p => p.id), [other.id]);
     const audits = await root.collection("audits").get();
-    assert.ok(audits.docs.some(doc => doc.data().action === "project-client-revoked"));
+    assert.equal((await member.get()).get("invoiceFinance"), "project");
+    assert.ok(audits.docs.some(doc => doc.data().action === "project-client-revoked" && doc.data().tenantFinanceRevoked === true));
   } finally {
     process.env = saved;
     await db.terminate();

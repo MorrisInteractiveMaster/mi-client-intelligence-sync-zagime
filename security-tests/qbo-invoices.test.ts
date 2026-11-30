@@ -598,19 +598,21 @@ test("invoice lifecycle and responsive workspaces use the restricted production 
       await financePage.getByRole("button", { name: /^August 2026 ·/ }).click();
       await financePage.getByText("4 matching invoices · 8 total").waitFor();
       await financePage.getByRole("button", { name: "Clear filters" }).click();
+      await financePage.getByRole("button", { name: "Show outstanding by issuance month" }).click();
+      await financePage.getByRole("heading", { name: "Outstanding by issuance month" }).waitFor();
+      await financePage.getByRole("button", { name: /31–60 days/ }).click();
+      await financePage.getByText("1 matching invoice · 8 total").waitFor();
+      await financePage.getByRole("button", { name: "Clear filters" }).click();
+      await financePage.getByRole("button", { name: "Show invoice issuance" }).click();
       assert.equal(await financePage.locator(".mi-qbo-management").count(), 0);
       const status = financePage.getByRole("navigation", { name: "Client workspace" }).getByRole("button", { name: "Invoices" });
       assert.equal(await status.getAttribute("aria-description"), "2 overdue or due today");
       const matrix = async (subject: Page, workspace: string) => {
-        await subject.getByLabel("Appearance", { exact: true }).selectOption("system");
-        await subject.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
-        await subject.locator("[data-theme=dark]").first().waitFor();
-        await subject.setViewportSize({ width: 1440, height: 900 });
-        await subject.screenshot({ path: join(evidence, "v634-" + workspace + "-1440-system.png"), fullPage: true, animations: "disabled" });
-        for (const appearance of ["light", "dark"] as const) {
+        for (const appearance of ["system", "light", "dark"] as const) {
           await subject.getByLabel("Appearance", { exact: true }).selectOption(appearance);
-          await subject.emulateMedia({ colorScheme: appearance, reducedMotion: "reduce" });
-          await subject.locator("[data-theme=" + appearance + "]").first().waitFor();
+          const colorScheme = appearance === "system" ? "dark" : appearance;
+          await subject.emulateMedia({ colorScheme, reducedMotion: "reduce" });
+          await subject.locator("[data-theme=" + colorScheme + "]").first().waitFor();
           for (const [width, height] of [[1366, 768], [1440, 900], [1920, 1080], [2560, 1440], [768, 1024], [390, 844]]) {
             await subject.setViewportSize({ width, height });
             await subject.evaluate(() => window.scrollTo(0, 0));
