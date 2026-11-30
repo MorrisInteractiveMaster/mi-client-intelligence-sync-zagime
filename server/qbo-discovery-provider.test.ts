@@ -105,4 +105,6 @@ test("a malformed candidate or inconsistent page cursor cannot verify an empty h
   await assert.rejects(provider.descendantPage("token", "123", root, 2), { code: "qbo_discovery_pagination" });
   envelope = { Invoice: [{ Id: "2" }] };
   await assert.rejects(provider.descendantPage("token", "123", root, 2), { code: "qbo_discovery_pagination" });
+  envelope = { Customer: [null] };
+  await assert.rejects(provider.descendantPage("token", "123", root, 1), { code: "qbo_discovery_validation" });
 });

@@ -177,9 +177,10 @@ export class QboDiscoveryProvider {
           return [];
         }
         if (row?.Id === root.id && !row.ParentRef) return [];
-        if (!name && row?.Job !== true && !row?.ParentRef) return [];
         try {
           const entry = customer(row);
+          // Without a path, only a verifiable independent root can be discarded safely.
+          if (!name && !entry.parentId) return [];
           if (!name || !entry.parentId || entry.id === root.id) throw Error();
           return [entry];
         } catch { throw new QboDiscoveryError("qbo_discovery_validation"); }

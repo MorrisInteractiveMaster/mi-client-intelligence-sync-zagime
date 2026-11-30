@@ -421,7 +421,7 @@ export class QboInvoices {
     try {
       const access = await this.rotate(lease);
       const realm = setup.company.realm;
-      if (this.now() - pending.started > 15 * 60_000) {
+      if (this.now() - pending.started > 15 * 60_000 || pending.error === "qbo_discovery_pagination") {
         const root = await this.verifyRoot(access, realm, pending.root.id, pending.id);
         pending = { id: pending.id, root, stage: "customers", pages: 0, examined: 0, rows: [], started: this.now() };
       }
@@ -472,7 +472,7 @@ export class QboInvoices {
       const detail = error instanceof QboDiscoveryError ? error : new QboDiscoveryError("qbo_discovery_provider");
       const reset = detail.code === "qbo_discovery_pagination";
       const next: PendingDiscovery = reset ?
-        { id: pending.id, root: pending.root, error: detail.code, stage: "customers", pages: 0, examined: 0, rows: [], started: 0 } :
+        { id: pending.id, root: pending.root, error: detail.code, stage: "customers", pages: 0, examined: 0, rows: [], started: this.now() } :
         { ...pending, error: detail.code };
       await this.saveDiscovery(lease, next).catch(() => undefined);
       qboDiagnostic(pending.stage === "scope" ? "projects" : "binding", { outcome: "failed", operation: pending.id,
