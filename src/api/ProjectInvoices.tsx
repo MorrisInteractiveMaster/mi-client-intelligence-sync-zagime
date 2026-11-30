@@ -1,5 +1,5 @@
 import type { InvoiceView } from "../projects/invoices";
-import { invoiceState } from "../projects/invoices";
+import { invoicePercent, invoiceState, settlementRatio } from "../projects/invoices";
 import type { SecuredApiClient } from "./client";
 import { category, money, remaining, settled, totals } from "./InvoiceIntelligence";
 import { InvoicePdfActions } from "./InvoicePdf";
@@ -30,8 +30,8 @@ export function ProjectInvoices({ view, scope, client, tenant, staff }: {
     ["Settled value", totalsFor(settled)],
     ["Settlement progress", currencies.map(currency => {
       const byCurrency = included.filter(row => row.currency === currency);
-      const total = byCurrency.reduce((sum, row) => sum + row.total, 0);
-      return currency + " " + (total > 0 ? Math.round(byCurrency.reduce((sum, row) => sum + settled(row), 0) / total * 100) + "%" : "—");
+      const ratio = invoicePercent(settlementRatio(byCurrency));
+      return currency + " " + (ratio === undefined ? "Unavailable" : ratio + "%");
     }).join(" · ") || "—"],
   ];
   return <section className="mi-project-invoices" aria-label="Project invoices"><h3>Invoices</h3>
@@ -45,6 +45,6 @@ export function ProjectInvoices({ view, scope, client, tenant, staff }: {
           {invoice.projects.length > 1 ? "Shared invoice · " : ""}{state.overdue ? "Overdue" : state.dueToday ? "Due today" : state.paid ? "Settled" : "Outstanding"}</small></div>
           <div><strong>{money(remaining(invoice), invoice.currency)}</strong><small> remaining</small></div>
           <InvoicePdfActions tenant={tenant} client={client} invoice={invoice} /></li>;
-      })}</ul></> : <p>{staff ? "No verified invoices are linked to this project." : "No approved invoices are linked to this project."}</p>}
+      })}</ul></> : <p>{staff ? "No verified invoices are linked to this project." : "No accessible invoices are linked to this project."}</p>}
   </section>;
 }

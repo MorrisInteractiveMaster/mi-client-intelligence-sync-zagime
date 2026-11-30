@@ -1,6 +1,6 @@
 import { CalendarClock, ReceiptText } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { invoiceClasses, invoiceState, invoiceStatuses, type Invoice, type InvoiceClass, type InvoiceStatus, type InvoiceView } from "../projects/invoices";
+import { invoiceClasses, invoicePercent, invoiceState, invoiceStatuses, settlementRatio, type Invoice, type InvoiceClass, type InvoiceStatus, type InvoiceView } from "../projects/invoices";
 import { ApiError, type SecuredApiClient } from "./client";
 import { reportMonth } from "./dashboard-format";
 import { portalNavigate, usePortalLocation } from "./portal-location";
@@ -9,11 +9,12 @@ import { PlatformLink } from "./PlatformHome";
 import { QboCustomerSetup } from "./QboCustomerSetup";
 import { ageOf, category, InvoiceIntelligence, money, remaining, settled, totals } from "./InvoiceIntelligence";
 import { InvoicePdfActions } from "./InvoicePdf";
+import { InvoiceFinanceAccess } from "./InvoiceFinanceAccess";
 import "./invoices.css";
 import "./invoice-intelligence.css";
 
 export function useInvoices(client: SecuredApiClient, tenant: string, preview?: { mode: string; scope?: string }) {
-  const endpoint = preview ? "invoices?" + new URLSearchParams({ preview: "published", ...(preview.scope && { scope: preview.scope }) }) : "invoices";
+  const endpoint = preview ? "invoices?" + new URLSearchParams({ preview: preview.mode, ...(preview.scope && { scope: preview.scope }) }) : "invoices";
   const [epoch, setEpoch] = useState(0);
   const [result, setResult] = useState<{ key: string; client: SecuredApiClient; view?: InvoiceView; error?: string }>();
   const key = tenant + "/" + endpoint;
@@ -63,7 +64,6 @@ const pageSize = 12;
 const syncDate = new Intl.DateTimeFormat("en-CA", {
   dateStyle: "medium", timeStyle: "short", timeZone: "America/Regina",
 });
-type ClientAudience = { id: string; label: string };
 
 export function Invoices({ client, tenant, staff, model, bannerActions }: {
   client: SecuredApiClient; tenant: string; staff?: boolean; model: ReturnType<typeof useInvoices>; bannerActions?: ReactNode;
@@ -75,22 +75,6 @@ export function Invoices({ client, tenant, staff, model, bannerActions }: {
   const [notice, setNotice] = useState("");
   const [failure, setFailure] = useState("");
   const [authorizationFailed, setAuthorizationFailed] = useState(false);
-  const [approval, setApproval] = useState<Invoice>();
-  const approvalDialog = useRef<HTMLDialogElement>(null);
-  const [profiles, setProfiles] = useState<ClientAudience[]>();
-  const [audience, setAudience] = useState<string[]>([]);
-  useEffect(() => { if (approval && !approvalDialog.current?.open) approvalDialog.current?.showModal(); }, [approval]);
-  async function reviewAudience(invoice: Invoice) {
-    setFailure("");
-    setAudience(invoice.approval?.audience ?? []);
-    setProfiles(undefined);
-    setApproval(invoice);
-    try {
-      setProfiles(await client.call<ClientAudience[]>(tenant, "client-preview/scopes"));
-    } catch {
-      setProfiles([]);
-    }
-  }
   const cancelConnection = useRef<() => void>(undefined);
   useEffect(() => () => cancelConnection.current?.(), []);
   async function connect() {
@@ -175,7 +159,7 @@ export function Invoices({ client, tenant, staff, model, bannerActions }: {
     project && (availableProjects.find(item => item.id === project)?.name ?? sourceProjects.find(item => item.key === project)?.name),
     search && "Search · " + search, aging && aging + " days overdue", ({
       settled: "Some value settled", month: "Due this month", attention: "Needs attention", sole: "Exclusive project invoices",
-      shared: "Shared invoices", other: "Other outstanding",
+      shared: "Shared invoices", other: "Other outstanding", upcoming: "Due in the next seven days",
     } as Record<string, string>)[urgency],
   ].filter(Boolean);
   const setFilter = (updates: Record<string, string | null>, replace = false) =>
@@ -203,6 +187,7 @@ export function Invoices({ client, tenant, staff, model, bannerActions }: {
       category(row) === "verification" || state.overdue || state.dueToday :
       urgency === "sole" ? category(row) === "project" && row.projects.length === 1 :
       urgency === "shared" ? category(row) === "project" && row.projects.length > 1 :
+      urgency === "upcoming" ? state.dueSoon && !state.dueToday :
       urgency === "other" ? state.outstanding && !state.overdue && !state.dueToday : true;
   }).sort((a, b) => {
     const monetary = a.currency.localeCompare(b.currency);
@@ -227,12 +212,12 @@ export function Invoices({ client, tenant, staff, model, bannerActions }: {
       setNotice(action === "sync" ? result.count + " invoices synced from QuickBooks Online." : action === "disconnect" ?
         (result.revoked === false ?
           "Disconnected from this workspace. QuickBooks could not confirm revocation. Review access in QuickBooks." :
-          "QuickBooks Online disconnected. Synced invoices and client approvals were cleared.") : body.approved ? "Invoice approved for eligible client members." : "Client invoice approval withdrawn.");
+          "QuickBooks Online disconnected. Synced invoices and client approvals were cleared.") : body.approved ? "Reviewed PDF shared with eligible clients." : "Client PDF access withdrawn.");
       reload();
     } catch (problem) {
       reload();
       setFailure(problem instanceof ApiError && problem.status === 409 ? "The invoice or connection changed. Review the refreshed information and try again."
-        : problem instanceof ApiError && problem.status === 400 ? "Check that linked projects are published and selected client profiles are active."
+        : problem instanceof ApiError && problem.status === 400 ? "Verify the QuickBooks project relationship and review the original PDF first."
         : "This action could not be completed. Check the QuickBooks Online connection and retry.");
     } finally { setBusy(false); }
   }
@@ -248,38 +233,43 @@ export function Invoices({ client, tenant, staff, model, bannerActions }: {
         <p>{!view?.canManage ? "Sign in with your authorized Morris Microsoft work account to manage invoice connections." :
           !view.configured ? "Ask the platform administrator to enable the QuickBooks Online integration for this workspace." :
           authorizationFailed ? "Retry authorization with the intended QuickBooks company." :
-          !view.connected ? "Authorize invoice access, confirm your company and customer, then run a staff-only sync." :
+          !view.connected ? "Authorize invoice access, confirm your company and customer, then synchronize." :
           view.setup && !view.setup.confirmed ? "Review the company identity below before choosing a customer." :
           view.setup?.discovery ? "Finish verifying the customer’s invoice scope before syncing." :
           view.readyToSync === false ? "Find and verify the customer that belongs to this workspace." :
-          "Sync verified invoices for staff review. Client visibility requires separate approval."}</p>
+          "Newly synchronized invoices appear automatically within each client’s finance scope."}</p>
       </div></div>
       {view?.canManage && view.configured ? <div className="mi-invoice-connection-actions">{view.connected ? <>
         <button type="button" disabled={busy || discovering || view.readyToSync === false} onClick={() => void manage("sync")}>Sync invoices</button>
         <button type="button" className="secure-secondary" disabled={busy || discovering} onClick={() => void connect()}>Reconnect</button>
         <button type="button" className="secure-secondary" disabled={busy || discovering} onClick={() => {
-          if (window.confirm("Disconnect QuickBooks Online? This removes the synced invoice view and its client approvals from both workspaces.")) void manage("disconnect", { confirm: true });
+          if (window.confirm("Disconnect QuickBooks Online? This removes the synced invoice view and its document approvals from both workspaces.")) void manage("disconnect", { confirm: true });
         }}>Disconnect</button>
       </> : <button type="button" disabled={busy} onClick={() => void connect()}>Connect QuickBooks Online</button>}</div> :
         <PlatformLink href="/control/staff">Administrator access settings</PlatformLink>}
     </div>
     {view?.connected && view.setup && view.canManage && <QboCustomerSetup key={view.setup.company.realm} client={client} tenant={tenant} setup={view.setup} reload={reload}
       month={view.today.slice(0, 7)} onDiscovering={setDiscovering} />}
+    {view?.canManageFinance && <InvoiceFinanceAccess client={client} tenant={tenant} />}
   </>;
   const registerRows = matches.slice((page - 1) * pageSize, page * pageSize).map(invoice => {
           const state = invoiceState(invoice, view!.today);
           const attention = state.overdue ? "Overdue" : state.dueToday ? "Due today" : state.dueSoon ? "Due soon" : undefined;
           const cents = Math.max(0, invoice.balance);
-          const percent = invoice.total > 0 ? Math.round(Math.min(1, Math.max(0, 1 - cents / invoice.total)) * 100) : undefined;
+          const percent = invoicePercent(settlementRatio([invoice]));
           const label = invoice.number ? "Invoice " + invoice.number : "Invoice without a number";
           const identity = <div className="mi-invoice-identity"><ReceiptText aria-hidden="true" size={20} /><div><h4>{invoice.number ? "Invoice " + invoice.number : "Invoice number unavailable"}</h4>
-              <p>{invoice.projects.map(item => item.name).join(" · ") || invoiceClasses[category(invoice)]}</p>
+              {invoice.projects.length ? <div className="mi-invoice-project-links">{invoice.projects.map(item =>
+                <button type="button" className="exec-text-button" key={item.id} onClick={() => setFilter({ "invoice-project": item.id })}>{item.name}</button>)}</div> :
+                <p>{invoiceClasses[category(invoice)]}</p>}
               {invoice.projects.length > 1 && <small>Shared invoice · amount not assigned across projects</small>}
               {staff && invoice.customer && <small>{invoice.customer}</small>}
               {staff && Boolean(invoice.sourceProjects?.length) && <small>QuickBooks: {invoice.sourceProjects!.map(item => item.name).join(" · ")}</small>}</div></div>;
           const details = <dl className="mi-invoice-details"><div><dt>Issued</dt><dd>{shortDate(invoice.txnDate)}</dd></div>
               <div><dt>Due</dt><dd>{shortDate(invoice.dueDate)}</dd></div><div><dt>Total</dt><dd>{money(invoice.total, invoice.currency)}</dd></div></dl>;
           const balance = <div className="mi-invoice-balance"><small>Balance remaining</small><strong>{money(cents, invoice.currency)}</strong>
+              {invoice.balance < 0 && <small>Credit balance recorded: {money(invoice.balance, invoice.currency)}</small>}
+              {invoice.total < 0 || invoice.balance > invoice.total ? <small>Invoice adjustment · settlement percentage unavailable</small> : null}
               {percent !== undefined && <progress max={100} value={percent} aria-label={percent + "% of invoice value no longer outstanding"} />}
               <div className="mi-invoice-chips"><span data-tone={state.paid ? "paid" : "neutral"}>{state.paid ? "Settled" : state.partiallyPaid ? "Partially paid" : invoice.dueDate ? "Unpaid" : "Outstanding"}</span>
               {attention && <span data-tone={state.overdue || state.dueToday ? "urgent" : "soon"}>{attention}</span>}</div>
@@ -287,22 +277,13 @@ export function Invoices({ client, tenant, staff, model, bannerActions }: {
           const actions = <><InvoicePdfActions client={client} tenant={tenant} invoice={invoice} onReview={staff ? proof =>
               setReviews(old => ({ ...old, [invoice.id]: { proof, revision: invoice.approval?.revision } })) : undefined} />
             {staff && invoice.approval && <div className="mi-invoice-approval">
-              <small>{invoice.approval.approved ? "Approved for client" : "Staff only"}</small>
               {invoice.note && <details><summary>Private memo</summary><p>{invoice.note}</p></details>}
-              {invoice.pdfAvailable && !pdfReview(invoice) && !invoice.approval.pdfApproved && <small>Review the original PDF before sharing the document.</small>}
-              {pdfReview(invoice) && <small>Original PDF reviewed for this approval.</small>}
-              {invoice.approval.approved && pdfReview(invoice) && !invoice.approval.pdfApproved && <button type="button" className="secure-secondary"
-                disabled={busy} onClick={() => void manage("approval", { id: invoice.id, revision: invoice.approval!.revision,
-                  approved: true, ...(invoice.approval!.audience && { audience: invoice.approval!.audience }), pdfReview: pdfReview(invoice) })}>Share reviewed PDF</button>}
-              {invoice.unverifiedProjects ? <small>Project verification needed</small> :
-                invoice.missingProjectLink && <small>Link every discovered project before client approval</small>}
-              {view?.canManage && (!(invoice.unverifiedProjects || invoice.missingProjectLink) || invoice.approval.approved) && <button type="button" className="secure-secondary" disabled={busy} onClick={() => {
-                if (!invoice.approval!.approved) {
-                  if (!invoice.projects.length) { void reviewAudience(invoice); return; }
-                  if (!window.confirm("Approve this invoice for client members who can access every linked project?")) return;
-                }
-                void manage("approval", { id: invoice.id, revision: invoice.approval!.revision, approved: !invoice.approval!.approved, ...(!invoice.approval!.approved && { pdfReview: pdfReview(invoice) }) });
-              }}>{invoice.approval.approved ? "Withdraw approval" : invoice.projects.length ? "Approve for client" : "Review client audience"}</button>}
+              {invoice.unverifiedProjects ? <small>QuickBooks ownership verification required</small> :
+                invoice.missingProjectLink ? <small>Internal project mapping required</small> : null}
+              {invoice.approval.pdfApproved ? <button className="secure-secondary" type="button" disabled={busy}
+                onClick={() => void manage("approval", { id: invoice.id, revision: invoice.approval!.revision, approved: false })}>Withdraw PDF access</button> :
+                pdfReview(invoice) && category(invoice) !== "verification" ? <button className="secure-secondary" type="button" disabled={busy}
+                  onClick={() => void manage("approval", { id: invoice.id, revision: invoice.approval!.revision, approved: true, pdfReview: pdfReview(invoice) })}>Share reviewed PDF</button> : null}
             </div>}</>;
           return cards ? <article className="mi-invoice-row" key={invoice.id} aria-label={label}>
             {identity}{details}{balance}{actions}
@@ -311,29 +292,27 @@ export function Invoices({ client, tenant, staff, model, bannerActions }: {
           </tr>;
         });
 
+  const bannerJump = () => document.getElementById("invoice-register-heading")?.scrollIntoView({ block: "start" });
   return <section className="mi-invoices" aria-label="Invoices" aria-busy={busy}>
     <WorkspaceBanner title="Invoices" headingId={staff ? "staff-page-title" : undefined}
       eyebrow={<><ReceiptText size={15} aria-hidden="true" /> Billing</>}
-      description={staff ? "Review balances and control which invoices are visible to the client." : "See approved invoices, upcoming due dates, and what remains to be paid."}
-      actions={(bannerActions || view?.syncedAt) && <>{bannerActions}{view?.syncedAt && <p className="mi-invoice-freshness">Last successful sync <time dateTime={view.syncedAt}>{syncDate.format(new Date(view.syncedAt))} Regina</time></p>}</>} />
+      description={staff ? "Review the customer’s synchronized invoices, balances and payment deadlines." : "See synchronized invoices, upcoming due dates and what remains to be paid."}
+      actions={<>{bannerActions}{all.length > 0 && <button type="button" className="secure-secondary" onClick={bannerJump}>Open invoice register</button>}{view?.syncedAt && <p className="mi-invoice-freshness">Last successful sync <time dateTime={view.syncedAt}>{syncDate.format(new Date(view.syncedAt))} Regina</time></p>}</>} />
     {view?.freshness === "stale" && <aside className="mi-invoice-stale" role="status">
       <CalendarClock size={20} aria-hidden="true" /><div><strong>Balances may be out of date</strong>
       <p>Amounts and alerts use the last successful sync. Recent payments or credits may still be missing.</p></div>
     </aside>}
     {all.length > 0 && <InvoiceIntelligence rows={all} today={today} filter={drill} />}
-    {staff && setupState && <details className="mi-qbo-management" open={setupState !== "Ready to sync" || !view?.setup?.root || undefined}>
-      <summary>Manage QuickBooks connection and project mappings</summary><div>{management}</div>
-    </details>}
     {(notice || busy) && <p role="status" className="mi-invoice-feedback">{busy ? "Working with QuickBooks Online…" : notice}</p>}
     {(error || failure) && <p role="alert" className="mi-invoice-feedback">{failure || error} {error && <button type="button" onClick={reload}>Retry</button>}</p>}
     {!view && !error && <p role="status" className="mi-invoice-empty">Loading invoices…</p>}
     {view && !all.length && (!staff || view.freshness !== "unavailable" || setupState === "Ready to sync") && <div className="mi-invoice-empty"><ReceiptText size={28} aria-hidden="true" />
-      <h3>{view.freshness === "unavailable" ? "Invoice balances unavailable" : staff ? "No invoices in the last sync" : "No approved invoices yet"}</h3>
+      <h3>{view.freshness === "unavailable" ? "Invoice balances unavailable" : staff ? "No invoices in the last sync" : "No invoices in your finance scope"}</h3>
       <p>{view.freshness === "unavailable" ? staff && view.configured
         ? "Run the first successful sync to see verified balances."
         : "Verified invoice balances are unavailable. Contact Morris Interactive if you need a current balance."
         : staff ? "The last complete snapshot contained no invoices in the verified customer scope."
-        : "Invoices will appear here once Morris Interactive approves them for your workspace."}</p></div>}
+        : "Invoices appear automatically after synchronization when your finance scope permits access."}</p></div>}
     {all.length > 0 && <>
 
       <section className="mi-invoice-register" aria-labelledby="invoice-register-heading">
@@ -350,7 +329,7 @@ export function Invoices({ client, tenant, staff, model, bannerActions }: {
           {invoiceQuickStates.map(key => <button type="button" key={key} aria-pressed={status === key}
             onClick={() => setFilter({ "invoice-status": status === key ? null : key, "invoice-urgency": null, "invoice-aging": null })}>
             {invoiceStatuses[key]} <b>{all.filter(row => invoiceState(row, today)[key]).length}</b></button>)}
-          {(Object.keys(invoiceClasses) as InvoiceClass[]).filter(key => staff || key !== "verification").map(key =>
+          {(Object.keys(invoiceClasses) as InvoiceClass[]).filter(key => key !== "verification" || all.some(row => category(row) === "verification")).map(key =>
             <button type="button" key={key} aria-pressed={classification === key} onClick={() => setFilter({ "invoice-class": classification === key ? null : key, "invoice-urgency": null })}>
               {key === "verification" ? "Needs verification" : invoiceClasses[key]} <b>{all.filter(row => category(row) === key).length}</b></button>)}
         </div>
@@ -380,7 +359,7 @@ export function Invoices({ client, tenant, staff, model, bannerActions }: {
         {matches.length > 0 && (cards ? <div className="mi-invoice-card-grid" aria-label="Invoice cards">{registerRows}</div> :
           <div className="mi-invoice-table" tabIndex={0} role="region" aria-label="Scrollable invoice table">
             <table aria-label="Invoice register table">
-              <thead><tr>{["Invoice and project", "Dates and invoice value", "Balance and status", "Document and approval"].map(column =>
+              <thead><tr>{["Invoice and project", "Dates and invoice value", "Balance and status", "Original invoice PDF"].map(column =>
                 <th key={column} scope="col">{column}</th>)}</tr></thead>
               <tbody>{registerRows}</tbody>
             </table>
@@ -392,24 +371,9 @@ export function Invoices({ client, tenant, staff, model, bannerActions }: {
         </nav>}
       </section>
     </>}
-    {approval && <dialog className="mi-invoice-audience" aria-labelledby="mi-invoice-audience-title" ref={approvalDialog} onClose={() => setApproval(undefined)}>
-      <form onSubmit={e => {
-        e.preventDefault();
-        approvalDialog.current?.close();
-        void manage("approval", { id: approval.id, revision: approval.approval!.revision, approved: true, audience, pdfReview: pdfReview(approval) });
-      }}>
-        <h3 id="mi-invoice-audience-title">Choose who can see invoice {approval.number}</h3>
-        <p>This invoice has no linked project. It stays private unless you select its intended client access profiles.</p>
-        {!profiles ? <p role="status">Loading approved profiles…</p> : profiles.length ? <fieldset><legend>Approved profiles</legend>
-          {profiles.map(profile => <label key={profile.id}><input type="checkbox" checked={audience.includes(profile.id)}
-            onChange={e => setAudience(old => e.target.checked ? [...old, profile.id] : old.filter(id => id !== profile.id))} />
-            {profile.label} · {profile.id.slice(-8)}</label>)}</fieldset> :
-          <p>No approved client profiles are available to select.</p>}
-        <div className="mi-invoice-pagination">
-          <button type="button" className="secure-secondary" onClick={() => approvalDialog.current?.close()}>Cancel</button>
-          <button type="submit" disabled={!profiles?.length || !audience.length || busy}>Approve selected profiles</button>
-        </div>
-      </form>
-    </dialog>}
+    {all.length > 0 && <InvoiceIntelligence rows={all} today={today} filter={drill} history />}
+    {staff && setupState && <details className="mi-qbo-management" open={setupState !== "Ready to sync" || !view?.setup?.root || undefined}>
+      <summary>Manage QuickBooks connection and project mappings</summary><div>{management}</div>
+    </details>}
   </section>;
 }

@@ -197,7 +197,7 @@ export async function provisionProjectClient(
         if (current?.role !== "client" || current.subject !== p.uid || current.tenantId !== tenant || current.schemaVersion !== 2)
           throw Error("Invalid client membership");
       } else if (prior.exists) {
-        const current = prior.data()!;
+        const { invoiceFinance: _invoiceFinance, ...current } = prior.data()!;
         if (isDeepStrictEqual(current, membership)) return { dryRun: !apply, changed: false };
         if (!production || current.enabled !== false ||
             !isDeepStrictEqual({ ...current, enabled: true, projectIds: ids }, membership))
@@ -209,13 +209,16 @@ export async function provisionProjectClient(
         const revision = t.data()!.revision + 1,
           id = randomUUID();
         if (!Number.isSafeInteger(revision)) throw Error("Invalid revision");
-        if (revoke) tx.update(ref, { enabled: false });
-        else if (prior.exists) tx.update(ref, { enabled: true, projectIds: ids });
+        const financeRevoked = revoke && prior.get("invoiceFinance") === "tenant";
+        if (revoke) tx.update(ref, { enabled: false, ...(financeRevoked && { invoiceFinance: "project" }) });
+        else if (prior.exists) tx.update(ref, { enabled: true, projectIds: ids,
+          ...(prior.get("invoiceFinance") === "tenant" && { invoiceFinance: "project" }) });
         else tx.create(ref, membership);
         tx.create(root.collection("audits").doc(id), {
           id,
           tenantId: tenant,
           action: revoke ? "project-client-revoked" : "project-client-provisioned",
+          ...(financeRevoked && { tenantFinanceRevoked: true }),
           actor: "approved-operator",
           entityId: key(p.uid),
           revision,

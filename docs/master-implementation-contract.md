@@ -1,9 +1,9 @@
 # MORRIS INTERACTIVE — ZAGIMĒ CLIENT INTELLIGENCE PLATFORM
 ## Master Implementation Contract: Project-Centric Data, Live Staging and QuickBooks Integrations
 
-## Additive invoice authorization — 2026-11-27
+## Controlling invoice authorization — 2026-11-30
 
-The owner approved an additive QuickBooks Online integration for **Invoice** records only, using a verified realm and explicitly allowed customer/job IDs. Client visibility is explicitly approved and project scoped. Connect and activate it only through the separate owner-controlled [invoice operations runbook](qbo-invoice-operations.md). QuickBooks Time remains the existing effort source and its rollout and scope are unchanged.
+The owner approved an additive QuickBooks Online integration for **Invoice** records only, using a verified realm and explicitly allowed customer/job IDs. Invoice summaries appear after a complete verified sync for enabled users within their project finance scope or a separately granted tenant-wide finance scope. Project report publication remains independent. Sharing the original PDF still requires staff document review. Connect and activate it only through the separate owner-controlled [invoice operations runbook](qbo-invoice-operations.md). QuickBooks Time remains the existing effort source and its rollout and scope are unchanged.
 
 ## Controlling owner decision for QuickBooks Time — 2026-11-19
 

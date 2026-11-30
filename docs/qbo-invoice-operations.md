@@ -2,6 +2,48 @@
 
 An active, verified Morris employee with access to the tenant connects QuickBooks, confirms the company identity and chooses the customer in **Invoices**. The platform persists the verified company realm, customer root and reviewed links in the existing named Firestore database. QuickBooks Time keeps its independent 06:00 America/Regina job. Invoice automation retains its separate 07:00 America/Regina schedule.
 
+## V6.3.4 · Automatic invoice summaries and financial dashboard
+
+A complete successful sync makes verified invoice summaries available to enabled client profiles with the necessary financial access. Tenant-wide finance access is off by default. A platform administrator can open **Invoices → Manage QuickBooks connection and project mappings → Client finance access**, identify an enabled profile, and grant or revoke access there. Restricted profiles retain their project grants and any existing direct-invoice audience. Revoking a client membership also removes its tenant-wide finance grant. Re-enabling that membership requires a new finance grant. Granting financial access does not change project publication or grant access to private project descriptions, notes, budgets, or time records. Staff preview applies the selected profile's invoice scope in both published and draft modes.
+
+A complete V6.3.4 sync establishes the new scope. Until that sync succeeds, the existing verified snapshot and legacy visibility remain in use. Root invoices without a project relationship appear under **Direct client**. Invoices with verified source relationships and reviewed mappings appear under **Project invoice**. Verified customer-owned invoices awaiting internal mapping can appear in the tenant-wide finance register under **Needs verification**. Conflicting ownership or unverified source references stay private. QBO job IDs and native project IDs are distinct. A native ProjectRef needs a relationship from the provider's native project inventory. A verified native project owned by a child customer can inherit the reviewed link for that job when the relationship is unambiguous. Free text only helps staff investigate. If the provider does not return the native relationship under the current company, subscription and OAuth scope, the invoice remains unresolved. No scope upgrade or reauthorization is required for the image update.
+
+Review each remaining **Needs verification** entry against its CustomerRef, job hierarchy and, when present, invoice or line ProjectRef. Correct the confirmed source-project link once in the project inventory. A reviewed mapping applies across existing and future synchronized invoices referencing that source. The nine previously unassociated rows require this live reconciliation. Preserve the four reviewed mappings and check that the first complete sync still reconciles the full customer register.
+
+Client summary visibility is independent of original document sharing. Use **View invoice** to review the actual QuickBooks document, then **Share reviewed PDF**. Use **Withdraw PDF access** to revoke the document without removing its authorized summary. Provider ownership, revision, applicable project access and enabled membership are checked again for each original file request.
+
+The overdue composition uses the overdue balance divided by the outstanding balance in the same currency. Settlement uses the sum of invoice amount less balance divided by total invoiced. Settlement can include credits and adjustments. Exceptional balances outside the original invoice range are surfaced explicitly and can make a bounded settlement percentage unavailable. The optional issuance cohort view shows current outstanding amounts grouped by issue month.
+
+### Owner-controlled image-only rollout
+
+In Cloud Shell, define the [read-only preflight](#1--read-only-production-preflight), `qcheck_v632_role`, [approved build](#3--approved-build-and-zero-traffic-verification), `qcandidate_image_only`, `qpromote` and `qrollback` functions below. Use the reviewed **merged** V6.3.4 commit as `REVIEWED_SHA`.
+
+```bash
+qcandidate_v634() {
+  Q_READY=0
+  local prior="${Q_PRIOR:-}"
+  local serving="${prior%=100}"
+  [[ "$serving" =~ ^mi-client-prod-dashboard-[a-z0-9-]+$ && "$prior" == "$serving=100" ]] || return 1
+  qcheck_v632_role || return 1
+  qcandidate_image_only "$serving" manual-only
+}
+
+# Read-only preflight
+qpreflight && qcheck_v632_role
+# After build approval and setting the reviewed merged SHA and public build values
+qbuild
+# After setting Q_BUILD to the successful regional build ID and approving the candidate
+qcandidate_v634
+# After candidate verification and separate traffic approval
+qpromote "$Q_REV"
+# To restore the prior traffic if needed
+# qrollback
+```
+
+Verify the candidate's image, runtime identity, named database, origin, pinned QBO secrets and single prior traffic target. After promotion, use the canonical origin and run one manual sync. Verify the complete staff register against QuickBooks at the same date and cutoff. The November 30 reconciliation was 17 invoices, CAD 187,316.37 invoiced, CAD 24,656.00 outstanding, CAD 17,765.37 overdue and CAD 6,890.63 due that day. Compare the nine project associations against provider data. Verify an explicitly granted finance profile, a restricted profile, and a revoked or disabled profile. Confirm the original PDF is unavailable until independently shared and that withdrawal revokes the file. Keep invoice automation disabled until live acceptance. The 06:00 America/Regina Time job requires no changes.
+
+If necessary, use `qrollback` to restore the prior revision and legacy client visibility behavior. The new image uses the existing Firestore records. An image rollback does not reverse grant changes, mapping reviews, sync updates, PDF review or token rotation. Recheck client summary and PDF scope at the restored revision and reconcile recent access changes. Keep both the existing binding and invoice automation settings intact.
+
 ## V6.3.3 · Reconcile the complete invoice register and review original PDFs
 
 The previous sync queried the approved root and verified descendants, then dropped customer-owned invoices whose project references could not be resolved. V6.3.3 separates financial ownership from project mapping. The staff register retains every verified customer-owned invoice returned by a complete sync. Root invoices without a project relationship are **Direct client**. A verified and fully mapped relationship is a **Project invoice**. An unresolved or unmapped relationship is **Project verification required** and remains private. Existing project mappings apply to future invoices and to previously synchronized invoices when staff link the source project in **Manage QuickBooks connection and project mappings**.

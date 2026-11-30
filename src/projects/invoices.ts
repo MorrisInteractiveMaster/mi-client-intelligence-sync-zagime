@@ -25,7 +25,7 @@ export type Invoice = {
   unverifiedProjects?: boolean;
   missingProjectLink?: boolean;
   note?: string;
-  approval?: { approved: boolean; revision: string; audience?: string[]; pdfApproved?: boolean };
+  approval?: { revision: string; pdfApproved?: boolean };
 };
 
 export type InvoiceView = {
@@ -34,6 +34,7 @@ export type InvoiceView = {
   configured?: boolean;
   connected?: boolean;
   canManage?: boolean;
+  canManageFinance?: boolean;
   readyToSync?: boolean;
   setup?: QboSetup;
   syncedAt?: string;
@@ -64,4 +65,16 @@ export function invoiceState(invoice: Pick<Invoice, "balance" | "total" | "dueDa
 
 export function invoiceFraction(currency: string) {
   return new Intl.NumberFormat("en-CA", { style: "currency", currency }).resolvedOptions().maximumFractionDigits ?? 2;
+}
+
+/** Ratios use a 0–1 scale. Exceptional ledger values are shown separately. */
+export function invoiceRatio(part: number, whole: number) {
+  return Number.isSafeInteger(part) && Number.isSafeInteger(whole) && whole > 0 && part >= 0 && part <= whole ? part / whole : undefined;
+}
+export function invoicePercent(ratio: number | undefined) {
+  return ratio !== undefined && ratio >= 0 && ratio <= 1 ? Math.round(ratio * 100) : undefined;
+}
+export function settlementRatio(rows: readonly Pick<Invoice, "balance" | "total">[]) {
+  if (rows.some(row => row.total < 0 || row.balance < 0 || row.balance > row.total)) return undefined;
+  return invoiceRatio(rows.reduce((sum, row) => sum + row.total - row.balance, 0), rows.reduce((sum, row) => sum + row.total, 0));
 }

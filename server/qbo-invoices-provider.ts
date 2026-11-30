@@ -11,6 +11,8 @@ export type InvoiceSource = {
   sourceProjects?: string[];
   unverifiedProjects?: boolean;
   documentRevision?: string;
+  conflictingProjects?: true;
+  projectHint?: true;
 };
 export type InvoiceMapping = { projectId: string; qboProjectId?: string; workOrder?: string };
 export type QboConfig = {
@@ -18,7 +20,7 @@ export type QboConfig = {
   clientId: string; clientSecret: string; key: Buffer; redirect: string; sandbox: boolean; nativeProjects?: boolean;
 };
 type Ref = { value?: string; name?: string };
-type Line = { Description?: string; ProjectRef?: Ref; SalesItemLineDetail?: { ProjectRef?: Ref }; GroupLineDetail?: { Line?: Line[] } };
+type Line = { Description?: string; CustomerRef?: Ref; ProjectRef?: Ref; SalesItemLineDetail?: { ProjectRef?: Ref; CustomerRef?: Ref }; GroupLineDetail?: { Line?: Line[] } };
 type Entity = {
   Id?: string; SyncToken?: string; MetaData?: unknown; LinkedTxn?: unknown; DocNumber?: string; CustomerRef?: Ref; ProjectRef?: Ref; CurrencyRef?: Ref; TxnDate?: string;
   DueDate?: string; TotalAmt?: number; Balance?: number; PrivateNote?: string; Line?: Line[]; TxnStatus?: string;
@@ -62,7 +64,7 @@ function minorUnits(value: unknown, currency: string) {
   return minor;
 }
 
-type ProjectRefs = { keys: Set<string>; aliases: Map<string, string> };
+type ProjectRefs = { keys: Set<string> };
 function ordered(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(ordered);
   if (value && typeof value === "object")
@@ -86,6 +88,8 @@ export function projectInvoice(row: Entity, config: QboConfig, projectRefs?: Pro
     throw Error("Invalid QBO invoice dates or currency");
   const refs = new Set([customerId, row.ProjectRef?.value]);
   const native = new Set<string>();
+  const customerJobs = new Set([customerId]);
+  let conflictingProjects = false;
   function includeProject(ref: Ref | undefined) {
     if (ref === undefined || ref === null) return;
     native.add(numericQboId(ref.value) ? ref.value : "invalid");
@@ -100,6 +104,11 @@ export function projectInvoice(row: Entity, config: QboConfig, projectRefs?: Pro
         if (ref?.value) refs.add(ref.value);
         includeProject(ref);
       }
+      for (const ref of [line?.CustomerRef, line?.SalesItemLineDetail?.CustomerRef]) {
+        if (ref == null) continue;
+        if (!numericQboId(ref.value) || !config.customerIds.includes(ref.value)) conflictingProjects = true;
+        else customerJobs.add(ref.value);
+      }
       if (typeof line?.Description === "string") descriptions.push(line.Description.slice(0, 2000));
       inspect(line?.GroupLineDetail?.Line, depth + 1);
     }
@@ -109,21 +118,17 @@ export function projectInvoice(row: Entity, config: QboConfig, projectRefs?: Pro
     (qboProjectId && refs.has(qboProjectId)) || (workOrder && descriptions.some(description =>
       new RegExp("(^|[^a-z0-9.])" + workOrder.replaceAll(".", "\\.") + "(?![a-z0-9]|\\.[a-z0-9])", "i").test(description)))
   ).map(mapping => mapping.projectId))].sort();
+  // CustomerRef and ProjectRef come from distinct QuickBooks namespaces.
+  // A matching integer is not evidence of a job relationship.
   const sourceProjects = projectRefs ? new Set([
-    ...[...native].flatMap(id => {
-      const job = "job:" + id, project = "project:" + id;
-      const keys = projectRefs.keys;
-      if (keys.has(project) && keys.has(job)) return id === customerId ? [job] : ["ambiguous:" + id];
-      return [keys.has(job) ? job : project];
-    }),
-    ...(projectRefs.keys.has("job:" + customerId) ? ["job:" + customerId] : []),
-    ...[...projectRefs.aliases.entries()].filter(([alias]) => descriptions.some(description =>
-      new RegExp("(^|[^a-z0-9.])" + alias.replaceAll(".", "\\.") + "(?![a-z0-9]|\\.[a-z0-9])", "i").test(description)))
-      .map(([, key]) => key),
+    ...[...native].map(id => "project:" + id),
+    ...[...customerJobs].map(id => "job:" + id).filter(key => projectRefs.keys.has(key)),
   ]) : undefined;
   return { id, customerId, currency, txnDate: row.TxnDate!, number: boundedText(row.DocNumber, 64),
     ...(sourceProjects && { sourceProjects: [...sourceProjects].sort(),
       unverifiedProjects: [...sourceProjects].some(key => !projectRefs!.keys.has(key)) }),
+    ...(conflictingProjects ? { conflictingProjects: true } : {}),
+    ...(sourceProjects?.size === 0 && descriptions.some(value => /(?:^|[^a-z0-9.])WO[0-9]+(?:\.[0-9]+)*(?![a-z0-9]|\.[a-z0-9])/i.test(value)) && { projectHint: true }),
     ...(row.DueDate && { dueDate: row.DueDate }), ...(row.CustomerRef?.name && { customer: boundedText(row.CustomerRef.name, 160) }),
     ...(row.PrivateNote && { note: boundedText(row.PrivateNote, 500) }),
     total: minorUnits(row.TotalAmt, currency), balance: minorUnits(row.Balance, currency), projectIds, documentRevision: documentRevision(row) };
