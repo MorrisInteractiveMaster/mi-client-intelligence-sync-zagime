@@ -1,5 +1,5 @@
 import { CalendarClock, CircleDollarSign, ReceiptText } from "lucide-react";
-import { useState, type CSSProperties } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { invoiceClasses, invoiceFraction, invoiceState, type Invoice, type InvoiceClass } from "../projects/invoices";
 import { reportMonth } from "./dashboard-format";
 
@@ -36,6 +36,26 @@ function Bars({ title, subtitle, values, filter, maximum }: { title: string; sub
     </button></li>)}</ul> : <p className="mi-finance-chart-empty">No values in this portfolio.</p>}
   </section>;
 }
+function InvoiceCount({ value }: { value: number }) {
+  const [visible, setVisible] = useState(0);
+  const previous = useRef(0);
+  useEffect(() => {
+    const from = previous.current;
+    previous.current = value;
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) { setVisible(value); return; }
+    const start = performance.now();
+    let frame = 0;
+    function tick(at: number) {
+      const ratio = Math.max(0, Math.min(1, (at - start) / 240));
+      setVisible(Math.round(from + (value - from) * (1 - (1 - ratio) ** 3)));
+      if (ratio < 1) frame = requestAnimationFrame(tick);
+    }
+    frame = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(frame);
+  }, [value]);
+  return <><span className="mi-finance-count-sr">{value}</span><span className="mi-finance-count" aria-hidden="true">{visible}</span></>;
+}
+
 export function InvoiceIntelligence({ rows, today, filter }: { rows: Invoice[]; today: string; filter: Filter }) {
   const currencies = [...new Set(rows.map(row => row.currency))].sort();
   const [selected, setSelected] = useState("");
@@ -65,7 +85,7 @@ export function InvoiceIntelligence({ rows, today, filter }: { rows: Invoice[]; 
   const projects = [...new Map(data.flatMap(row => row.projects.map(project => [project.id, project] as const))).values()];
   const soleProject = (id: string) => data.filter(row => row.projects.length === 1 && row.projects[0].id === id && category(row) === "project");
   const shared = data.filter(row => row.projects.length > 1 && category(row) === "project");
-  const metrics: { label: string; value: string; tone: string; filter: Filters }[] = [
+  const metrics: { label: string; value: string | number; tone: string; filter: Filters }[] = [
     { label: "Total invoiced", value: totals(rows, total), tone: "blue", filter: {} },
     { label: "Outstanding balance", value: totals(rows, remaining), tone: "blue", filter: statusFilter("outstanding") },
     { label: "Overdue balance", value: totals(rows.filter(i => statusFor(i, today).overdue), remaining, currencies), tone: "red", filter: statusFilter("overdue") },
@@ -74,10 +94,10 @@ export function InvoiceIntelligence({ rows, today, filter }: { rows: Invoice[]; 
     { label: "Due this month", value: totals(rows.filter(i => remaining(i) && i.dueDate?.startsWith(today.slice(0, 7)) && i.dueDate >= today), remaining, currencies), tone: "gold", filter: { "invoice-urgency": "month" } },
     { label: "Settled invoice value", value: totals(rows, settled), tone: "green", filter: { "invoice-urgency": "settled" } },
     { label: "Settlement progress", value: billed > 0 ? percent(Math.min(1, closed / billed)) + "% · " + currency : "—", tone: "green", filter: { "invoice-urgency": "settled", "invoice-currency": currency } },
-    { label: "Number of invoices", value: String(rows.length), tone: "blue", filter: {} },
-    { label: "Direct client invoices", value: String(rows.filter(i => category(i) === "direct").length), tone: "blue", filter: categoryFilter("direct") },
-    { label: "Project invoices", value: String(rows.filter(i => category(i) === "project").length), tone: "blue", filter: categoryFilter("project") },
-    { label: "Invoices requiring attention", value: String(rows.filter(i => category(i) === "verification" || statusFor(i, today).overdue || statusFor(i, today).dueToday).length), tone: "red", filter: { "invoice-urgency": "attention" } },
+    { label: "Number of invoices", value: rows.length, tone: "blue", filter: {} },
+    { label: "Direct client invoices", value: rows.filter(i => category(i) === "direct").length, tone: "blue", filter: categoryFilter("direct") },
+    { label: "Project invoices", value: rows.filter(i => category(i) === "project").length, tone: "blue", filter: categoryFilter("project") },
+    { label: "Invoices requiring attention", value: rows.filter(i => category(i) === "verification" || statusFor(i, today).overdue || statusFor(i, today).dueToday).length, tone: "red", filter: { "invoice-urgency": "attention" } },
   ];
   return <section className="mi-finance" aria-label="Financial intelligence">
     <header className="mi-finance-heading"><div><p>Financial intelligence</p><h2>Invoice overview</h2><span>All invoice dates · portfolio totals</span></div><button type="button" className="secure-secondary" onClick={() => {
@@ -85,7 +105,7 @@ export function InvoiceIntelligence({ rows, today, filter }: { rows: Invoice[]; 
       heading?.focus({ preventScroll: true }); heading?.scrollIntoView({ block: "start" });
     }}><ReceiptText size={17} aria-hidden="true" /> Invoice register</button></header>
     <div className="mi-finance-kpis">{metrics.map((metric, index) => <button type="button" key={metric.label} data-tone={metric.tone}
-      onClick={() => filter(metric.filter)}><span>{metric.label}</span>{index < 4 && (index > 1 ? <CalendarClock size={16} /> : <CircleDollarSign size={16} />)}<strong>{metric.value}</strong></button>)}</div>
+      onClick={() => filter(metric.filter)}><span>{metric.label}</span>{index < 4 && (index > 1 ? <CalendarClock size={16} /> : <CircleDollarSign size={16} />)}<strong>{typeof metric.value === "number" ? <InvoiceCount value={metric.value} /> : metric.value}</strong></button>)}</div>
     <p className="mi-finance-caption">Settled value includes payments, credits and adjustments. Issuance cohorts show current balances by invoice date.</p>
     {currencies.length > 1 && <label className="mi-finance-currency">Chart currency<select value={currency} onChange={event => setSelected(event.target.value)}>
       {currencies.map(code => <option key={code}>{code}</option>)}</select></label>}

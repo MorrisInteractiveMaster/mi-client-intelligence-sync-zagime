@@ -21,6 +21,8 @@
   background:var(--mi-surface); border-color:var(--fin-accent,var(--fin-blue)); transform:translateY(-2px); }
 .mi-finance-kpis button span { color:var(--mi-muted); font-size:.84rem; }
 .mi-finance-kpis button strong { grid-column:1/-1; overflow-wrap:anywhere; font-size:clamp(1rem,1.6vw,1.3rem); font-variant-numeric:tabular-nums; }
+.mi-finance-count-sr { position:absolute; inline-size:1px; block-size:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
+.mi-finance-kpis button .mi-finance-count { color:inherit; font-size:inherit; }
 .mi-finance-kpis button svg { color:var(--fin-accent,var(--fin-blue)); }
 .mi-finance [data-tone="red"] { --fin-accent:var(--fin-red); }
 .mi-finance [data-tone="gold"] { --fin-accent:var(--fin-gold); }

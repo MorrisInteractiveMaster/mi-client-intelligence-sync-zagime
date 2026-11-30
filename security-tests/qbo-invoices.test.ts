@@ -592,7 +592,7 @@ test("invoice lifecycle and responsive workspaces use the restricted production 
       fixtureRows = [{ ...fixture, Balance: 0 }, paid, next, unmapped];
       assert.equal((await scheduled()).status, 200);
       await portal.goto(origin + "/clients/zagime/invoices");
-      await portal.getByLabel("Invoice 1024", { exact: true }).getByText("Paid", { exact: true }).waitFor();
+      await portal.getByLabel("Invoice 1024", { exact: true }).getByText("Settled", { exact: true }).waitFor();
       assert.equal(await portal.locator('button[aria-label="Invoices"][aria-description]').count(), 0);
       await page.goto(origin + "/clients/zagime?month=2026-11&previewScope=" + key("client"));
       const previewMode = page.getByLabel("Preview mode");
