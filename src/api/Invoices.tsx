@@ -1,4 +1,4 @@
-import { CalendarClock, ReceiptText } from "lucide-react";
+import { CalendarClock, Eye, ReceiptText } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { invoiceClasses, invoicePercent, invoiceState, invoiceStatuses, settlementRatio, type Invoice, type InvoiceClass, type InvoiceStatus, type InvoiceView } from "../projects/invoices";
 import { ApiError, type SecuredApiClient } from "./client";
@@ -250,7 +250,6 @@ export function Invoices({ client, tenant, staff, model, bannerActions }: {
     </div>
     {view?.connected && view.setup && view.canManage && <QboCustomerSetup key={view.setup.company.realm} client={client} tenant={tenant} setup={view.setup} reload={reload}
       month={view.today.slice(0, 7)} onDiscovering={setDiscovering} />}
-    {view?.canManageFinance && <InvoiceFinanceAccess client={client} tenant={tenant} />}
   </>;
   const registerRows = matches.slice((page - 1) * pageSize, page * pageSize).map(invoice => {
           const state = invoiceState(invoice, view!.today);
@@ -297,7 +296,10 @@ export function Invoices({ client, tenant, staff, model, bannerActions }: {
     <WorkspaceBanner title="Invoices" headingId={staff ? "staff-page-title" : undefined}
       eyebrow={<><ReceiptText size={15} aria-hidden="true" /> Billing</>}
       description={staff ? "Review the customer’s synchronized invoices, balances and payment deadlines." : "See synchronized invoices, upcoming due dates and what remains to be paid."}
-      actions={<>{bannerActions}{all.length > 0 && <button type="button" className="secure-secondary" onClick={bannerJump}>Open invoice register</button>}{view?.syncedAt && <p className="mi-invoice-freshness">Last successful sync <time dateTime={view.syncedAt}>{syncDate.format(new Date(view.syncedAt))} Regina</time></p>}</>} />
+      actions={<>{bannerActions}
+        {staff && <PlatformLink className="mi-finance-preview-link" href="/clients/zagime/invoices"><Eye size={17} aria-hidden="true" /> Preview client invoices</PlatformLink>}
+        {staff && view?.canManageFinance && <InvoiceFinanceAccess client={client} tenant={tenant} />}
+        {all.length > 0 && <button type="button" className="secure-secondary" onClick={bannerJump}>Open invoice register</button>}{view?.syncedAt && <p className="mi-invoice-freshness">Last successful sync <time dateTime={view.syncedAt}>{syncDate.format(new Date(view.syncedAt))} Regina</time></p>}</>} />
     {view?.freshness === "stale" && <aside className="mi-invoice-stale" role="status">
       <CalendarClock size={20} aria-hidden="true" /><div><strong>Balances may be out of date</strong>
       <p>Amounts and alerts use the last successful sync. Recent payments or credits may still be missing.</p></div>
@@ -312,7 +314,7 @@ export function Invoices({ client, tenant, staff, model, bannerActions }: {
         ? "Run the first successful sync to see verified balances."
         : "Verified invoice balances are unavailable. Contact Morris Interactive if you need a current balance."
         : staff ? "The last complete snapshot contained no invoices in the verified customer scope."
-        : "Invoices appear automatically after synchronization when your finance scope permits access."}</p></div>}
+        : "Invoices appear automatically after synchronization. Contact your finance administrator if you need access to the customer register."}</p></div>}
     {all.length > 0 && <>
 
       <section className="mi-invoice-register" aria-labelledby="invoice-register-heading">

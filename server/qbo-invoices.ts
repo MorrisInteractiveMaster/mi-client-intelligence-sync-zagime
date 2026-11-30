@@ -1,3 +1,4 @@
+import type { Auth, UserRecord } from "firebase-admin/auth";
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from "node:crypto";
 import type { DocumentReference, DocumentSnapshot, ReadOnlyTransactionOptions, Transaction } from "firebase-admin/firestore";
 import { deliveryDate } from "../src/projects/delivery";
@@ -19,12 +20,12 @@ const audienceOf = (approval?: Approval) => typeof approval === "object" ? appro
 type Authorize = (tx: Transaction) => Promise<{ root: DocumentReference; scope: string }>;
 type Binding = {
   id: string; root: QboCustomer; customers: string[]; projects: QboSourceProject[];
-  links: Record<string, string>; discoveredAt?: string; newlyDiscovered: string[]; held?: number;
+  links: Record<string, string>; blockedProjectKeys?: string[]; discoveredAt?: string; newlyDiscovered: string[]; held?: number;
 };
 type PendingDiscovery = {
   id: string; root: QboCustomer; pages: number; examined: number; stage: QboDiscoveryProgress["stage"];
   rows: QboCustomer[]; started: number; error?: string;
-  projects?: QboSourceProject[]; cursors?: string[];
+  projects?: QboSourceProject[]; excludedProjects?: string[]; cursors?: string[];
   fingerprint?: string;
 };
 type Setup = { company: QboCompany; confirmed: boolean; native: boolean; binding?: Binding; pendingDiscovery?: PendingDiscovery | null };
@@ -68,11 +69,19 @@ function projectLinks(row: InvoiceSource, binding: Binding) {
 }
 
 type FinanceGrant = { projectIds: readonly string[]; tenantFinance: boolean; member?: string };
+function customerOwnsInvoice(row: InvoiceSource, binding: Binding) {
+  if (!sourceAllowed(row, binding) || row.conflictingProjects) return false;
+  return !row.sourceProjects?.some(key => binding.blockedProjectKeys?.includes(key) ||
+    key.startsWith("job:") && !binding.customers.includes(key.slice(4)) ||
+    key.startsWith("project:") && !numericQboId(key.slice(8)));
+}
+
 function canReadInvoice(row: InvoiceSource, binding: Binding | undefined, grant: FinanceGrant, approval: Approval | undefined, currentScope: boolean) {
-  if (!binding || !sourceAllowed(row, binding) || unresolvedProject(row, binding)) return false;
+  if (!binding || !customerOwnsInvoice(row, binding)) return false;
+  if (grant.tenantFinance && currentScope) return true;
+  if (unresolvedProject(row, binding)) return false;
   const classification = invoiceClass(row, binding);
   if (!currentScope && (classification === "verification" || revisionOf(approval) !== invoiceRevision(row))) return false;
-  if (grant.tenantFinance && currentScope) return true;
   return classification === "project" ? row.projectIds.length > 0 && row.projectIds.every(id => grant.projectIds.includes(id)) :
     classification === "direct" && Boolean(grant.member && audienceOf(approval)?.includes(grant.member));
 }
@@ -96,7 +105,8 @@ function verifiedPdf(approval: Approval | undefined, row: InvoiceSource) {
 }
 
 export class QboInvoices {
-  constructor(private store: ProjectStore, private provider?: QboInvoicesProvider, private now = Date.now) {}
+  constructor(private store: ProjectStore, private provider?: QboInvoicesProvider, private now = Date.now,
+    private auth?: Pick<Auth, "getUsers">) {}
   private scope(tenant: string) {
     const cfg = this.provider?.config;
     return cfg?.tenant === tenant ? digest(JSON.stringify([tenant, cfg.realm, cfg.sandbox, [...cfg.customerIds].sort()])) : undefined;
@@ -168,30 +178,44 @@ export class QboInvoices {
       Array.isArray(member.projectIds) && member.projectIds.length <= 100 && member.projectIds.every(shortId) &&
       (assertProjectDatabase(this.store.db).mode !== "production" || typeof member.googleSubject === "string" && Boolean(member.googleSubject));
   }
-  private async previewFinanceGrant(tx: Transaction, root: DocumentReference, scope?: string): Promise<FinanceGrant> {
-    const collection = root.collection("memberships");
-    const docs = scope ? [await tx.get(collection.doc(scope))] : (await tx.get(collection.where("role", "==", "client").limit(251))).docs;
-    if (docs.length > 250) throw Error("Invalid preview scope");
-    const members = docs.filter(doc => this.eligibleFinanceProfile(doc.data(), root.id, doc.id)).map(doc => doc.data()!);
-    if (scope && !members.length) throw Error("Forbidden");
-    return { projectIds: (members[0]?.projectIds ?? []).filter((id: string) => members.every(member => member.projectIds.includes(id))),
-      tenantFinance: members.length > 0 && members.every(member => member.invoiceFinance === "tenant"), member: scope };
+  private async previewFinanceGrant(tx: Transaction, root: DocumentReference, scope: string): Promise<FinanceGrant> {
+    const doc = await tx.get(root.collection("memberships").doc(scope));
+    const member = doc.data();
+    if (!this.eligibleFinanceProfile(member, root.id, doc.id)) throw Error("Forbidden");
+    return { projectIds: member!.projectIds, tenantFinance: member!.invoiceFinance === "tenant", member: scope };
   }
-  async financeProfiles(tenant: string, who: VerifiedIdentity, input?: Record<string, unknown>) {
+  async financeProfiles(tenant: string, who: VerifiedIdentity) {
+    const members = await this.transaction("read", async tx => {
+      const access = await this.store.access(tx, tenant, who);
+      if (!access.platformAdmin || !this.scope(tenant)) throw Error("Forbidden");
+      const docs = (await tx.get(access.root.collection("memberships").where("role", "==", "client").limit(251))).docs;
+      if (docs.length > 250) throw Error("Invalid profile capacity");
+      return docs.filter(doc => this.eligibleFinanceProfile(doc.data(), tenant, doc.id)).map(doc => ({
+        id: doc.id, subject: doc.get("subject") as string, googleSubject: doc.get("googleSubject") as string | undefined,
+        projectCount: doc.get("projectIds").length, tenantFinance: doc.get("invoiceFinance") === "tenant",
+      }));
+    }, { readOnly: true });
+    const accounts = new Map<string, UserRecord>();
+    for (let offset = 0; this.auth && offset < members.length; offset += 100) {
+      const { users } = await this.auth.getUsers(members.slice(offset, offset + 100).map(({ subject }) => ({ uid: subject })));
+      for (const user of users) accounts.set(user.uid, user);
+    }
+    return members.flatMap(({ subject, googleSubject, ...profile }) => {
+      const account = accounts.get(subject);
+      if (this.auth && (!account?.emailVerified || account.disabled || !account.providerData.some(
+        provider => provider.providerId === "google.com" && (!googleSubject || provider.uid === googleSubject)))) return [];
+      const name = account?.displayName?.trim().slice(0, 100);
+      const email = account?.email?.slice(0, 254);
+      return [{ ...profile, ...(name && { name }), ...(email && { email }) }];
+    });
+  }
+  async changeFinanceAccess(tenant: string, who: VerifiedIdentity, input: Record<string, unknown>) {
     return this.transaction("approval", async tx => {
       const access = await this.store.access(tx, tenant, who);
       if (!access.platformAdmin || !this.scope(tenant)) throw Error("Forbidden");
-      const members = access.root.collection("memberships");
-      if (!input) {
-        const docs = (await tx.get(members.where("role", "==", "client").limit(251))).docs;
-        if (docs.length > 250) throw Error("Invalid profile capacity");
-        return docs.filter(doc => this.eligibleFinanceProfile(doc.data(), tenant, doc.id)).map(doc => ({
-          id: doc.id, projectCount: doc.get("projectIds").length, tenantFinance: doc.get("invoiceFinance") === "tenant",
-        }));
-      }
       const { profile, tenantFinance, expected } = input;
       if (!shortId(profile) || typeof tenantFinance !== "boolean" || typeof expected !== "boolean") throw Error("Invalid finance grant");
-      const doc = await tx.get(members.doc(profile));
+      const doc = await tx.get(access.root.collection("memberships").doc(profile));
       if (!this.eligibleFinanceProfile(doc.data(), tenant, doc.id)) throw Error("Forbidden");
       if ((doc.get("invoiceFinance") === "tenant") !== expected) throw Error("Revision conflict");
       if (tenantFinance !== expected) {
@@ -199,7 +223,7 @@ export class QboInvoices {
         this.audit(tx, access.root, who.subject, tenantFinance ? "qbo-finance-access-granted" : "qbo-finance-access-revoked", profile);
       }
       return { ok: true };
-    }, input ? undefined : { readOnly: true });
+    });
   }
   async read(tenant: string, who: VerifiedIdentity, request: { preview?: boolean; scope?: string } = {}): Promise<InvoiceView> {
     const scope = this.scope(tenant);
@@ -207,6 +231,7 @@ export class QboInvoices {
       const a = await this.store.access(tx, tenant, who);
       if (request.preview && !a.staff) throw Error("Forbidden");
       const staff = a.staff && !request.preview;
+      const fullPreview = request.preview && !request.scope;
       const empty = { today: deliveryDate(new Date(this.now())), invoices: [], freshness: "unavailable" as const,
         ...(staff && { configured: Boolean(scope), canManage: true, connected: false }) };
       if (!scope) return empty;
@@ -235,11 +260,12 @@ export class QboInvoices {
           mirrorSnapshot.get("configRevision") !== this.configRevision())) return result;
       if (result.setup && binding) result.setup.held = mirror.rows.filter(row =>
         sourceAllowed(row, binding) && invoiceClass(row, binding) === "verification").length;
-      const grant = request.preview ? await this.previewFinanceGrant(tx, a.root, request.scope) :
+      const grant = request.scope ? await this.previewFinanceGrant(tx, a.root, request.scope) :
         { projectIds: a.projectIds, tenantFinance: a.tenantFinance, member: key(who.subject) };
       const visibleRows = mirror.rows.map(row => mirror.financeScopeVersion === 1 && binding ? { ...row, projectIds: projectLinks(row, binding) } : row)
         .filter(row => sourceAllowed(row, binding) && (staff ||
-        canReadInvoice(row, binding, grant, mirror.approvals[row.id], mirror.financeScopeVersion === 1)));
+        (fullPreview ? binding && customerOwnsInvoice(row, binding) :
+          canReadInvoice(row, binding, grant, mirror.approvals[row.id], mirror.financeScopeVersion === 1))));
       const names = await this.projectNames(tx, a.root, [...new Set(visibleRows.flatMap(row => row.projectIds))], !staff);
       result.syncedAt = mirror.syncedAt;
       result.freshness = connection?.scope !== tokenScope || !connection.token ? "stale" : invoiceFreshness(this.now(), mirror.syncedAt, connection.lastFailedAt);
@@ -522,7 +548,7 @@ export class QboInvoices {
       const access = await this.rotate(lease);
       const { setup, binding, row } = target;
       const next = await this.discover(access, setup, binding, deadline);
-      if (!next.customers.includes(row.customerId) || unresolvedProject(row, next)) throw Error("Revision conflict");
+      if (!customerOwnsInvoice(row, next) || unresolvedProject(row, next)) throw Error("Revision conflict");
       const provider = this.provider!.forScope(setup.company.realm, next.customers, setup.company.currency);
       const refs = { keys: new Set(next.projects.map(project => project.key)) };
       const check = async () => {
@@ -612,20 +638,21 @@ export class QboInvoices {
       const native = await this.provider!.projectPage(access, realm, new Set(customers.map(row => row.id)),
         AbortSignal.timeout(10_000), cursors.at(-1));
       const projects = [...(pending.projects ?? []), ...native.projects];
+      const excludedProjects = [...new Set([...(pending.excludedProjects ?? []), ...native.excludedProjects])];
       if (new Set(projects.map(row => row.key)).size !== projects.length || native.after && cursors.includes(native.after))
         throw new QboDiscoveryError("qbo_discovery_pagination", 409);
       if (projects.length + customers.length - 1 > 200 || native.after && cursors.length >= 19)
         throw new QboDiscoveryError("qbo_discovery_scope_limit", 422);
       if (native.after) {
         const { error: _error, ...checkpoint } = pending;
-        const next = { ...checkpoint, projects, cursors: [...cursors, native.after] };
+        const next = { ...checkpoint, projects, excludedProjects, cursors: [...cursors, native.after] };
         await this.saveDiscovery(lease, next);
         qboDiagnostic("projects", { outcome: "ok", operation: pending.id, page: next.cursors.length, examined: native.examined });
         return { discovery: progress(next) };
       }
       const next = this.discoveredBinding({
         id: pending.id, root, customers: [], projects: [], links: {}, newlyDiscovered: [],
-      }, customers, projects);
+      }, customers, projects, excludedProjects);
       try {
         await this.guarded(lease, async tx => {
           tx.update(lease.ref, { "setup.binding": next, "setup.pendingDiscovery": null, lastFailedAt: null });
@@ -653,9 +680,9 @@ export class QboInvoices {
   private async discover(access: string, setup: Setup, binding: Binding, deadline: AbortSignal): Promise<Binding> {
     const customers = await this.provider!.customers(access, setup.company.realm, binding.root.id, deadline);
     const native = await this.provider!.projects(access, setup.company.realm, new Set(customers.map(row => row.id)), deadline);
-    return this.discoveredBinding(binding, customers, native);
+    return this.discoveredBinding(binding, customers, native.projects, native.excludedProjects);
   }
-  private discoveredBinding(binding: Binding, customers: QboCustomer[], native: QboSourceProject[]) {
+  private discoveredBinding(binding: Binding, customers: QboCustomer[], native: QboSourceProject[], excludedProjects: string[]) {
     const ids = customers.map(customer => customer.id);
     const jobs: QboSourceProject[] = customers.slice(1).map(job => ({
       key: "job:" + job.id, id: job.id, name: job.name, active: job.active, customerId: job.id, kind: "job",
@@ -663,7 +690,11 @@ export class QboInvoices {
     const projects = [...jobs, ...native];
     if (projects.length > 200) throw new QboDiscoveryError("qbo_discovery_scope_limit", 422);
     const prior = new Set(binding.projects.map(project => project.key));
-    return { ...binding, root: customers[0], customers: ids, projects, discoveredAt: new Date(this.now()).toISOString(),
+    const current = new Set(projects.map(project => project.key));
+    const blockedProjectKeys = [...new Set([...excludedProjects, ...(binding.blockedProjectKeys ?? []), ...prior,
+      ...Object.keys(binding.links)])].filter(key => !current.has(key)).sort();
+    if (blockedProjectKeys.length > 2000) throw new QboDiscoveryError("qbo_discovery_scope_limit", 422);
+    return { ...binding, root: customers[0], customers: ids, projects, blockedProjectKeys, discoveredAt: new Date(this.now()).toISOString(),
       newlyDiscovered: projects.filter(project => !prior.has(project.key)).map(project => project.key) };
   }
 

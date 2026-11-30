@@ -2,6 +2,26 @@
 
 An active, verified Morris employee with access to the tenant connects QuickBooks, confirms the company identity and chooses the customer in **Invoices**. The platform persists the verified company realm, customer root and reviewed links in the existing named Firestore database. QuickBooks Time keeps its independent 06:00 America/Regina job. Invoice automation retains its separate 07:00 America/Regina schedule.
 
+## V6.3.5 · Client finance visibility and staff preview
+
+The invoices register uses the verified QuickBooks customer and enabled profile. Staff open **Preview client invoices** to see the full customer register by default, including when there are no active client profiles or published project reports. Use **Finance preview** to select a specific profile and verify its restricted view. Preview never changes a profile’s live permissions.
+
+A platform administrator opens **Client finance access** in the Morris Invoices banner, finds the intended profile by its verified account name or email, and confirms **Grant tenant finance access**. The grant persists through future synchronizations. Profiles with project-only access keep those restrictions. Membership revocation removes the tenant-wide grant. Account labels are loaded by exact membership UID through the existing Auth read permission. They appear only in the administrator workflow. [Identity Platform account lookup](https://docs.cloud.google.com/identity-platform/docs/reference/rest/v1/projects.accounts/lookup)
+
+The full preview and tenant-wide finance profiles include amounts billed to the verified root customer or an authorized descendant when project identification or the internal mapping still needs review. The register labels those invoices **Project verification required**. Explicit conflicting customer references, invalid references and projects known to be outside the verified scope prevent finance exposure. An identifier previously in scope stays blocked if it disappears from the verified hierarchy until Intuit verifies it again. Keep the four reviewed project mappings and check remaining project references against Intuit metadata rather than assigning them from invoice text.
+
+Approved PDF access is evaluated independently for every request. Unknown project references still prevent sharing the original document even when its summary is visible.
+
+### Owner-controlled image-only release
+
+Use the current [V6.3.4 image-only procedure](#owner-controlled-image-only-rollout) below with the reviewed **merged V6.3.5 SHA** as `REVIEWED_SHA`. Use the existing three pinned Secret Manager versions and keep the invoice schedule off.
+
+1. Define the runbook functions and run `qpreflight && qcheck_v632_role` for the read-only checks.
+2. After build approval, set `REVIEWED_SHA`, the approved source bucket and public build variables. Run `qbuild` and record the successful regional build ID as `Q_BUILD`.
+3. With candidate approval, run `qcandidate_v634` to verify and create the zero-traffic image-only candidate. Check private routes deny unauthenticated requests and confirm the candidate retains the serving revision’s runtime and pinned secrets.
+4. After separate traffic approval, run `qpromote "$Q_REV"`. Open the canonical URL and compare the existing staff register with **Full customer finance preview** at the same cutoff. Grant and verify a designated finance profile, then check a restricted profile. Run one manual sync and confirm the grant and approved PDF controls persist. Check flagged records against authoritative project references and reconcile balances before enabling invoice automation.
+5. If needed, run `qrollback` to restore the recorded traffic. Profile grants and sync results persist after an image rollback, and an older revision can omit otherwise customer-owned invoices whose project references are unresolved.
+
 ## V6.3.4 · Automatic invoice summaries and financial dashboard
 
 A complete successful sync makes verified invoice summaries available to enabled client profiles with the necessary financial access. Tenant-wide finance access is off by default. A platform administrator can open **Invoices → Manage QuickBooks connection and project mappings → Client finance access**, identify an enabled profile, and grant or revoke access there. Restricted profiles retain their project grants and any existing direct-invoice audience. Revoking a client membership also removes its tenant-wide finance grant. Re-enabling that membership requires a new finance grant. Granting financial access does not change project publication or grant access to private project descriptions, notes, budgets, or time records. Staff preview applies the selected profile's invoice scope in both published and draft modes.

@@ -6,6 +6,7 @@ import { join, resolve } from "node:path";
 import test from "node:test";
 import { build } from "esbuild";
 import { chromium, firefox, webkit, type Page } from "playwright";
+import type { Auth, UserRecord } from "firebase-admin/auth";
 import type { ReportingBackend } from "../server/backend";
 import { firebaseRuntime } from "../server/firebase";
 import { key } from "../server/firestore-store";
@@ -74,7 +75,7 @@ test("invoice lifecycle and responsive workspaces use the restricted production 
   const store = new ProjectStore(runtime.db, "owner");
   const projects = new ProjectBackend(store, { async verify(value) {
     const subject = value.slice(7);
-    return { subject, issuer: "fixture", audience: "fixture", expiresAt: now() + (subject === "expired" ? -1 : 60_000), disabled: subject === "disabled-staff", revoked: false,
+    return { subject, issuer: "fixture", audience: "fixture", expiresAt: now() + (subject === "expired" ? -1 : 60_000), disabled: subject === "disabled-staff" || subject === "disabled-client", revoked: subject === "revoked-client",
       ...(["owner", "staff", "disabled-staff"].includes(subject) ? { corporatePolicy: true, staffTenantId: tenant } : {}),
       ...(subject === "other-staff" && { corporatePolicy: true, staffTenantId: "unrelated-tenant" }) };
   } }, { issuer: "fixture", audience: "fixture", now });
@@ -208,7 +209,17 @@ test("invoice lifecycle and responsive workspaces use the restricted production 
     queriedCustomers.push(match[1]);
     return upstreamFailure ? new Response(null, { status: 502 }) : Response.json({ QueryResponse: { Invoice: fixtureRows.filter(row => row.CustomerRef.value === match[1]) } });
   });
-  const options = { projects, invoices: new QboInvoices(store, provider, now), frontend: directory,
+  const profiles: Pick<Auth, "getUsers"> = {
+    async getUsers(identifiers) {
+      const users = identifiers.flatMap(identifier => "uid" in identifier ? [{
+        uid: identifier.uid, displayName: identifier.uid === "finance" ? "Taylor Finance" : "Fixture " + identifier.uid,
+        email: identifier.uid + "@example.test", emailVerified: true, disabled: false,
+        providerData: [{ providerId: "google.com", uid: identifier.uid }],
+      } as UserRecord] : []);
+      return { users, notFound: [] };
+    },
+  };
+  const options = { projects, invoices: new QboInvoices(store, provider, now, profiles), frontend: directory,
     allowedOrigin: "", limit: new RequestLimit(2000),
     authorizeInvoiceSchedule: async (auth: string) => {
       if (auth !== "Bearer synthetic-schedule") throw Error("Unauthenticated");
@@ -446,21 +457,107 @@ test("invoice lifecycle and responsive workspaces use the restricted production 
       assert.equal((await call("staff", "/finance-access")).status, 403);
       assert.equal((await call("finance", "/finance-access")).status, 403);
       const financeGrant = { profile: key("finance"), expected: false, tenantFinance: true };
-      assert.equal((await call("owner", "/finance-access", financeGrant)).status, 200);
+      const allFigures = (dashboard: typeof reconciled) => dashboard.invoices.map((row: { number: string; total: number; balance: number }) =>
+        [row.number, row.total, row.balance]);
+      assert.deepEqual((await mirrorRef.get()).get("approvals"), {});
+      assert.deepEqual((await (await call("finance")).json()).invoices, []);
+      const activeMembers = await root.collection("memberships").where("enabled", "==", true).get();
+      const enable = (enabled: boolean) => Promise.all(activeMembers.docs.map(doc => doc.ref.update({ enabled })));
+      await enable(false);
+      const withoutProfiles = await (await call("staff", "?preview=published")).json();
+      assert.deepEqual(allFigures(withoutProfiles), allFigures(reconciled));
+      assert.equal((await call("finance")).status, 403);
+      await enable(true);
+      const withoutReports = await root.collection("projectViews").where("published", "==", true).get();
+      const setPublished = (published: boolean) => Promise.all(withoutReports.docs.map(doc => doc.ref.update({ published })));
+      await setPublished(false);
+      assert.equal((await root.collection("projectViews").where("published", "==", true).get()).size, 0);
+      const actors = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
+      await actors.addInitScript(() => { Reflect.set(window, "__role", "owner"); });
+      const ownerPage = await actors.newPage();
+      await ownerPage.goto(origin + "/workspace/invoices");
+      const accessTrigger = ownerPage.getByRole("button", { name: "Client finance access" });
+      await accessTrigger.click();
+      const drawer = ownerPage.getByRole("dialog", { name: "Client finance access" });
+      await drawer.getByRole("searchbox", { name: "Find a client profile" }).fill("finance@example.test");
+      await drawer.getByText("Taylor Finance", { exact: true }).waitFor();
+      await ownerPage.screenshot({ path: join(evidence, "v635-finance-access-drawer-1440.png"), animations: "disabled" });
+      await drawer.getByRole("button", { name: "Grant tenant finance access" }).click();
+      await drawer.getByRole("button", { name: "Confirm change" }).click();
+      await drawer.getByText("Tenant-wide invoice access granted.").waitFor();
+      await ownerPage.keyboard.press("Escape");
+      await drawer.waitFor({ state: "hidden" });
+      assert.equal(await accessTrigger.evaluate(node => node === document.activeElement), true);
+      const staffFrame = await ownerPage.screenshot({ path: join(evidence, "v635-morris-invoices-1440.png"), animations: "disabled" });
+      await ownerPage.getByRole("link", { name: "Preview client invoices" }).click();
+      await ownerPage.getByText("17 matching invoices · 17 total").waitFor();
+      await ownerPage.getByText("All verified customer invoices · Morris only").waitFor();
+      assert.equal(await ownerPage.getByRole("button", { name: "Client finance access" }).count(), 0);
+      const chooser = ownerPage.getByLabel("Finance preview", { exact: true });
+      await chooser.selectOption(key("limited"));
+      await ownerPage.getByText("2 matching invoices · 2 total").waitFor();
+      await ownerPage.getByText("Client profile preview · Morris only").waitFor();
+      await chooser.selectOption("");
+      await ownerPage.getByText("17 matching invoices · 17 total").waitFor();
+      await ownerPage.screenshot({ path: join(evidence, "v635-full-finance-preview-1440.png"), animations: "disabled" });
+      const clientProof = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
+      await clientProof.addInitScript(() => { Reflect.set(window, "__role", "finance"); });
+      const proofPage = await clientProof.newPage();
+      await proofPage.goto(origin + "/clients/zagime/invoices");
+      await proofPage.getByText("17 matching invoices · 17 total").waitFor();
+      assert.equal(await proofPage.getByRole("button", { name: "View invoice" }).count(), 0);
+      const clientFrame = await proofPage.screenshot({ path: join(evidence, "v635-client-invoices-1440.png"), animations: "disabled" });
+      const comparison = await clientProof.newPage();
+      await comparison.setViewportSize({ width: 2160, height: 705 });
+      await comparison.setContent('<body style="margin:0;background:#0e1f32;display:flex;color:white;font:18px system-ui">' +
+        [["Morris invoices", staffFrame], ["Zagimē invoices", clientFrame]].map(([label, data]) =>
+          '<section><header style="padding:6px 16px">' + label + '</header><img style="display:block;width:1080px" src="data:image/png;base64,' +
+          (data as Buffer).toString("base64") + '"></section>').join("") + '</body>');
+      await comparison.screenshot({ path: join(evidence, "v635-morris-and-zagime-side-by-side.png"), animations: "disabled" });
+      await clientProof.close();
+      await actors.close();
+      assert.deepEqual((await mirrorRef.get()).get("approvals"), {});
       assert.equal((await call("owner", "/finance-access", financeGrant)).status, 409);
       const finance = await (await call("finance")).json();
-      assert.equal(finance.invoices.length, 8);
+      assert.deepEqual(allFigures(finance), allFigures(reconciled));
       assert.ok(finance.invoices.some((row: { number: string; classification: string }) => row.number === "1031" && row.classification === "direct"));
       assert.ok(finance.invoices.some((row: { number: string; classification: string }) => row.number === "6003" && row.classification === "verification"));
       assert.doesNotMatch(JSON.stringify(finance), /PRIVATE-FINANCE-PROJECT|finance-private|QBO-PRIVATE-NOTE|7000/);
       for (const mode of ["published", "draft"]) {
         assert.deepEqual((await (await call("owner", "?preview=" + mode + "&scope=" + key("finance"))).json()).invoices, finance.invoices);
+        const full = await (await call("staff", "?preview=" + mode)).json();
+        assert.deepEqual(allFigures(full), allFigures(reconciled));
+        assert.doesNotMatch(JSON.stringify(full), /PRIVATE-FINANCE-PROJECT|finance-private|QBO-PRIVATE-NOTE|customerId|configured/);
         assert.equal((await call("finance", "?preview=" + mode)).status, 403);
       }
       assert.deepEqual((await (await call("unpublished")).json()).invoices.map((row: { number: string }) => row.number), ["6002"]);
       const membership = root.collection("memberships").doc(key("unpublished"));
       await membership.update({ enabled: false });
       assert.equal((await call("unpublished")).status, 403);
+      assert.equal((await call("staff", "?preview=published&scope=" + key("unpublished"))).status, 403);
+      assert.equal((await call("unknown")).status, 403);
+      for (const role of ["disabled-client", "revoked-client"]) assert.equal((await call(role)).status, 401);
+      await setPublished(true);
+      const completePortfolio = fixtureRows;
+      const conflict = { ...unresolved[0], Line: [{ Description: "Unrelated customer",
+        SalesItemLineDetail: { CustomerRef: { value: "900" } } }] };
+      native.push({ id: "7001", name: "Outside customer project", status: "OPEN", account: { id: "123" }, customer: { id: "900" } });
+      fixtureRows = completePortfolio.map(row => row.Id === conflict.Id ? conflict : row);
+      assert.equal((await scheduled()).status, 200);
+      assert.equal((await (await call("staff")).json()).invoices.length, 17);
+      for (const [role, query] of [["finance", ""], ["staff", "?preview=published"]]) {
+        const safe = await (await call(role, query)).json();
+        assert.equal(safe.invoices.length, 15);
+        assert.ok(!safe.invoices.some((row: { number: string }) => row.number === "5000" || row.number === "5001"));
+      }
+      native.pop();
+      // A previously excluded reference stays fenced after it disappears from metadata.
+      assert.equal((await scheduled()).status, 200);
+      assert.equal((await (await call("finance")).json()).invoices.length, 15);
+      native.push({ id: "7001", name: "Verified customer project", status: "OPEN", account: { id: "123" }, customer: { id: "600" } });
+      fixtureRows = completePortfolio;
+      assert.equal((await scheduled()).status, 200);
+      assert.deepEqual(allFigures(await (await call("finance")).json()), allFigures(reconciled));
       assert.deepEqual((await (await call("empty")).json()).invoices, []);
       assert.deepEqual(new Set(queriedCustomers), new Set(["600", "601", "602", "604", "605"]));
       await page.getByLabel("Invoice 1024", { exact: true }).waitFor();
@@ -596,12 +693,12 @@ test("invoice lifecycle and responsive workspaces use the restricted production 
       assert.equal(await financePage.getByText("PRIVATE-FINANCE-PROJECT").count(), 0);
       await financePage.getByRole("heading", { name: "Monthly invoice issuance" }).waitFor();
       await financePage.getByRole("button", { name: /^August 2026 ·/ }).click();
-      await financePage.getByText("4 matching invoices · 8 total").waitFor();
+      await financePage.getByText("4 matching invoices · 17 total").waitFor();
       await financePage.getByRole("button", { name: "Clear filters" }).click();
       await financePage.getByRole("button", { name: "Show outstanding by issuance month" }).click();
       await financePage.getByRole("heading", { name: "Outstanding by issuance month" }).waitFor();
       await financePage.getByRole("button", { name: /31–60 days/ }).click();
-      await financePage.getByText("1 matching invoice · 8 total").waitFor();
+      await financePage.getByText("1 matching invoice · 17 total").waitFor();
       await financePage.getByRole("button", { name: "Clear filters" }).click();
       await financePage.getByRole("button", { name: "Show invoice issuance" }).click();
       assert.equal(await financePage.locator(".mi-qbo-management").count(), 0);

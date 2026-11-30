@@ -36,7 +36,7 @@ export async function invoiceRequest(service: QboInvoices, backend: ProjectBacke
     action === "disconnect" ? ["confirm"] : action === "finance-access" ? ["profile", "tenantFinance", "expected"] : [];
   if (Object.keys(input).some(key => !fields.includes(key))) throw Error("Invalid invoice request");
   if (action === "disconnect" && input.confirm !== true) throw Error("Invalid invoice disconnect confirmation");
-  const body = action === "finance-access" ? await service.financeProfiles(tenant, who, input) : action === "discovery" ? await service.discovery(tenant, who, input) : action === "approval" ? await service.approve(tenant, who, input) : action === "callback" ? await service.callback(tenant, who, input) :
+  const body = action === "finance-access" ? await service.changeFinanceAccess(tenant, who, input) : action === "discovery" ? await service.discovery(tenant, who, input) : action === "approval" ? await service.approve(tenant, who, input) : action === "callback" ? await service.callback(tenant, who, input) :
     action === "connect" ? await service.connect(tenant, who) : action === "sync" ? await service.sync(tenant, who) : await service.disconnect(tenant, who);
   return { status: 200, body };
 }

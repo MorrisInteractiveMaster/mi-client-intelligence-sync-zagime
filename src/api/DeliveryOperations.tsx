@@ -137,20 +137,32 @@ export function DeliveryPreview({ client, tenant, month, standalone = false, wor
   const [profiles, setProfiles] = useState<{id: string; label: string}[]>();
   const location = usePortalLocation();
   const requestedScope = location.get("previewScope");
+  const financeProfile = location.get("financeProfile") || "";
+  const billing = location.get("view") === "invoices";
   const scope = requestedScope && profiles?.some(profile => profile.id === requestedScope) ? requestedScope : profiles?.length === 1 ? profiles[0].id : "";
   const mode = location.get("previewMode") === "draft" ? "draft" : "published";
   const previewProject = location.get("previewProject");
   const [error, setError] = useState("");
   useEffect(() => {
-    if (standalone && !requestedScope) return;
+    if (standalone && !requestedScope && !billing) return;
     const controller = new AbortController();
-    client.call<{id: string; label: string}[]>(tenant, "client-preview/scopes", { signal: controller.signal }).then(value => {
+    const request = { signal: controller.signal };
+    const load = async () => {
+      const values = await client.call<{id: string; label: string}[]>(tenant, "client-preview/scopes", request);
+      if (!billing) return values;
+      const finance = await client.call<{id: string; name?: string; email?: string}[]>(tenant, "invoices/finance-access", request)
+        .catch(() => []);
+      const names = new Map(finance.map(profile => [profile.id,
+        [profile.name, profile.email].filter(Boolean).join(" · ")]));
+      return values.map(profile => ({ ...profile, label: names.get(profile.id) || profile.label }));
+    };
+    load().then(value => {
       if (!controller.signal.aborted) setProfiles(value);
     }).catch(() => { if (!controller.signal.aborted) setError("Client access profiles are temporarily unavailable."); });
     return () => controller.abort();
-  }, [client, tenant, standalone, requestedScope]);
+  }, [client, tenant, standalone, requestedScope, billing]);
   const onPreviewDenied = useCallback(() => setError("This client access profile is no longer available."), []);
-  const entitled = standalone || mode === "draft" || Boolean(scope);
+  const entitled = standalone || billing || mode === "draft" || Boolean(scope);
   const controls = <div className="delivery-filters mi-preview-controls">
       <label>Preview mode<select value={mode} onChange={e => { setError(""); portalNavigate({
         previewMode: e.target.value === "draft" ? "draft" : null,
@@ -163,13 +175,23 @@ export function DeliveryPreview({ client, tenant, month, standalone = false, wor
         staff: previewProject ? "projects" : "overview", editor: previewProject, previewProject: null, previewMode: null,
         view: null, q: null, status: null, present: null, chart: null,
       })}>{previewProject ? "Back to project" : "Back to overview"}</button>;
-  const actions = <>{back}{controls}{workspaceAction}</>;
+  const invoiceControls = <div className="delivery-filters mi-preview-controls mi-invoice-preview-controls">
+    <label>Finance preview<select aria-label="Finance preview" value={financeProfile}
+      onChange={event => portalNavigate({ financeProfile: event.target.value || null, "invoice-page": null })}>
+      <option value="">Full customer finance preview</option>
+      {profiles?.map(profile => <option key={profile.id} value={profile.id}>Client profile · {profile.label}</option>)}
+      {financeProfile && !profiles?.some(profile => profile.id === financeProfile) &&
+        <option value={financeProfile} disabled>Selected profile unavailable</option>}
+    </select></label>
+    <span className="mi-invoice-preview-label">{financeProfile ? "Client profile preview · Morris only" : "All verified customer invoices · Morris only"}</span>
+  </div>;
+  const actions = <>{back}{billing ? invoiceControls : controls}{workspaceAction}</>;
   return <section aria-label="Preview as client">
     {!entitled && <WorkspaceBanner title="Client Preview" eyebrow="Morris workspace"
       description="Select an approved client profile to see its published view, or switch to the staff draft." actions={actions} />}
     {error && <p role="alert">{error}</p>}
     {entitled && <div className="delivery-preview-frame">
-      <ProjectClientReport client={client} tenant={tenant} month={month} previewToolbar={actions} preview={{ mode, ...(mode === "published" && (!standalone ? scope : requestedScope && scope === requestedScope) ? { scope } : {}) }}
+      <ProjectClientReport client={client} tenant={tenant} month={month} previewToolbar={actions} financeProfile={financeProfile || undefined} preview={{ mode, ...(mode === "published" && (!standalone ? scope : requestedScope && scope === requestedScope) ? { scope } : {}) }}
         onDenied={onPreviewDenied} /></div>}
   </section>;
 }
