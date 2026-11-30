@@ -101,7 +101,7 @@ export class SecuredApiClient {
     if (
       !/^[-a-zA-Z0-9_]{1,128}$/.test(tenant) ||
       (!/^(report|workspace|projects|sources|allocations|audits|time|portfolio)([/?].*)?$/.test(path) &&
-        !(this.workflow === "projects" && /^(control|client-preview(?:\/scopes|\?.*)?|directory\/(?:wordpress-sync|employee-mappings(?:\?.*)?)|invoices(?:\?.*|\/(?:connect|callback|sync|disconnect|approval|discovery|[a-f0-9]{1,64}\/pdf\?intent=(?:view|download|print)))?)$/.test(path)))
+        !(this.workflow === "projects" && /^(control|client-preview(?:\/scopes|\?.*)?|directory\/(?:wordpress-sync|employee-mappings(?:\?.*)?)|invoices(?:\?.*|\/(?:connect|callback|sync|disconnect|approval|discovery|finance-access|[a-f0-9]{1,64}\/pdf\?intent=(?:view|download|print)))?)$/.test(path)))
     )
       throw Error("Invalid reporting scope");
     const token = await this.token();

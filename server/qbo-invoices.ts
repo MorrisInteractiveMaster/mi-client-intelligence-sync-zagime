@@ -12,7 +12,7 @@ import { QboDiscoveryError, qboDiagnostic, qboStorageFailure, type QboStorageOpe
 import { numericQboId, type InvoiceSource, type QboInvoicesProvider } from "./qbo-invoices-provider";
 
 type Approval = string | { revision: string; audience?: string[]; pdfRevision?: string };
-type Mirror = { scope: string; syncedAt: string; rows: InvoiceSource[]; approvals: Record<string, Approval> };
+type Mirror = { financeScopeVersion?: 1; scope: string; syncedAt: string; rows: InvoiceSource[]; approvals: Record<string, Approval> };
 const revisionOf = (approval?: Approval) => typeof approval === "string" ? approval : approval?.revision;
 const pdfRevisionOf = (approval?: Approval) => typeof approval === "object" ? approval.pdfRevision : undefined;
 const audienceOf = (approval?: Approval) => typeof approval === "object" ? approval.audience : undefined;
@@ -51,20 +51,30 @@ const singleWorkOrder = (name: string) => {
   const aliases = [...new Set(workOrder(name) ?? [])];
   return aliases.length === 1 ? aliases[0] : undefined;
 };
-function projectAliases(projects: QboSourceProject[]) {
-  const aliases = new Map<string, string>();
-  const conflicts = new Set<string>();
-  for (const project of projects) {
-    const alias = singleWorkOrder(project.name);
-    if (!alias) continue;
-    if (aliases.has(alias)) conflicts.add(alias);
-    aliases.set(alias, project.key);
-  }
-  for (const alias of conflicts) aliases.set(alias, "ambiguous:" + alias);
-  return aliases;
+function linkedPlatformProject(binding: Binding, key: string) {
+  if (!binding.projects.some(project => project.key === key)) return undefined;
+  if (binding.links[key]) return binding.links[key];
+  const native = binding.projects.find(project => project.key === key && project.kind === "project");
+  if (!native) return undefined;
+  const job = binding.projects.find(project => project.kind === "job" && project.id === native.customerId);
+  if (!job || !binding.links[job.key]) return undefined;
+  const siblings = binding.projects.filter(project => project.kind === "project" && project.customerId === job.id);
+  const workOrder = singleWorkOrder(job.name);
+  return siblings.length === 1 || workOrder && singleWorkOrder(native.name) === workOrder &&
+    siblings.filter(project => singleWorkOrder(project.name) === workOrder).length === 1 ? binding.links[job.key] : undefined;
 }
-function projectLinks(row: InvoiceSource, links: Record<string, string>) {
-  return [...new Set((row.sourceProjects ?? []).flatMap(source => links[source] ? [links[source]] : []))].sort();
+function projectLinks(row: InvoiceSource, binding: Binding) {
+  return [...new Set((row.sourceProjects ?? []).flatMap(source => linkedPlatformProject(binding, source) ?? []))].sort();
+}
+
+type FinanceGrant = { projectIds: readonly string[]; tenantFinance: boolean; member?: string };
+function canReadInvoice(row: InvoiceSource, binding: Binding | undefined, grant: FinanceGrant, approval: Approval | undefined, currentScope: boolean) {
+  if (!binding || !sourceAllowed(row, binding) || unresolvedProject(row, binding)) return false;
+  const classification = invoiceClass(row, binding);
+  if (!currentScope && (classification === "verification" || revisionOf(approval) !== invoiceRevision(row))) return false;
+  if (grant.tenantFinance && currentScope) return true;
+  return classification === "project" ? row.projectIds.length > 0 && row.projectIds.every(id => grant.projectIds.includes(id)) :
+    classification === "direct" && Boolean(grant.member && audienceOf(approval)?.includes(grant.member));
 }
 
 function sourceAllowed(row: InvoiceSource, binding?: Binding) {
@@ -72,11 +82,11 @@ function sourceAllowed(row: InvoiceSource, binding?: Binding) {
 }
 
 function unresolvedProject(row: InvoiceSource, binding?: Binding) {
-  return Boolean(row.unverifiedProjects || binding && row.sourceProjects?.some(key => !binding.projects.some(project => project.key === key)));
+  return Boolean(row.conflictingProjects || row.unverifiedProjects || binding && row.sourceProjects?.some(key => !binding.projects.some(project => project.key === key)));
 }
 
 function invoiceClass(row: InvoiceSource, binding?: Binding): InvoiceClass {
-  if (unresolvedProject(row, binding) || binding && (row.sourceProjects?.some(key => !binding.links[key]) ||
+  if (row.projectHint || unresolvedProject(row, binding) || binding && (row.sourceProjects?.some(key => !linkedPlatformProject(binding, key)) ||
       row.customerId !== binding.root.id && !row.projectIds.length)) return "verification";
   return row.projectIds.length ? "project" : "direct";
 }
@@ -152,6 +162,45 @@ export class QboInvoices {
         (!publishedOnly || p.published === true) ? [[snapshot.id, p.name] as const] : [];
     }));
   }
+  private eligibleFinanceProfile(member: FirebaseFirestore.DocumentData | undefined, tenant: string, id: string) {
+    return member?.schemaVersion === 2 && member.tenantId === tenant && member.role === "client" &&
+      member.approved === true && member.enabled === true && typeof member.subject === "string" && key(member.subject) === id &&
+      Array.isArray(member.projectIds) && member.projectIds.length <= 100 && member.projectIds.every(shortId) &&
+      (assertProjectDatabase(this.store.db).mode !== "production" || typeof member.googleSubject === "string" && Boolean(member.googleSubject));
+  }
+  private async previewFinanceGrant(tx: Transaction, root: DocumentReference, scope?: string): Promise<FinanceGrant> {
+    const collection = root.collection("memberships");
+    const docs = scope ? [await tx.get(collection.doc(scope))] : (await tx.get(collection.where("role", "==", "client").limit(251))).docs;
+    if (docs.length > 250) throw Error("Invalid preview scope");
+    const members = docs.filter(doc => this.eligibleFinanceProfile(doc.data(), root.id, doc.id)).map(doc => doc.data()!);
+    if (scope && !members.length) throw Error("Forbidden");
+    return { projectIds: (members[0]?.projectIds ?? []).filter((id: string) => members.every(member => member.projectIds.includes(id))),
+      tenantFinance: members.length > 0 && members.every(member => member.invoiceFinance === "tenant"), member: scope };
+  }
+  async financeProfiles(tenant: string, who: VerifiedIdentity, input?: Record<string, unknown>) {
+    return this.transaction("approval", async tx => {
+      const access = await this.store.access(tx, tenant, who);
+      if (!access.platformAdmin || !this.scope(tenant)) throw Error("Forbidden");
+      const members = access.root.collection("memberships");
+      if (!input) {
+        const docs = (await tx.get(members.where("role", "==", "client").limit(251))).docs;
+        if (docs.length > 250) throw Error("Invalid profile capacity");
+        return docs.filter(doc => this.eligibleFinanceProfile(doc.data(), tenant, doc.id)).map(doc => ({
+          id: doc.id, projectCount: doc.get("projectIds").length, tenantFinance: doc.get("invoiceFinance") === "tenant",
+        }));
+      }
+      const { profile, tenantFinance, expected } = input;
+      if (!shortId(profile) || typeof tenantFinance !== "boolean" || typeof expected !== "boolean") throw Error("Invalid finance grant");
+      const doc = await tx.get(members.doc(profile));
+      if (!this.eligibleFinanceProfile(doc.data(), tenant, doc.id)) throw Error("Forbidden");
+      if ((doc.get("invoiceFinance") === "tenant") !== expected) throw Error("Revision conflict");
+      if (tenantFinance !== expected) {
+        tx.update(doc.ref, { invoiceFinance: tenantFinance ? "tenant" : "project" });
+        this.audit(tx, access.root, who.subject, tenantFinance ? "qbo-finance-access-granted" : "qbo-finance-access-revoked", profile);
+      }
+      return { ok: true };
+    }, input ? undefined : { readOnly: true });
+  }
   async read(tenant: string, who: VerifiedIdentity, request: { preview?: boolean; scope?: string } = {}): Promise<InvoiceView> {
     const scope = this.scope(tenant);
     return this.transaction("read", async tx => {
@@ -168,13 +217,13 @@ export class QboInvoices {
       const binding = activeSetup?.binding;
       const tokenScope = activeSetup ? this.companyScope(tenant, activeSetup.company.realm) : scope;
       const visibleScope = activeSetup && binding ? this.bindingScope(tokenScope, binding) : scope;
-      const result: InvoiceView = { ...empty, ...(staff && { connected: connection?.scope === tokenScope && Boolean(connection.token) }) };
+      const result: InvoiceView = { ...empty, ...(staff && { connected: connection?.scope === tokenScope && Boolean(connection.token), canManageFinance: a.platformAdmin }) };
       if (staff && activeSetup) {
         const choices = binding ? await this.projectChoices(tx, a.root) : [];
         const setup: QboSetup = { company: activeSetup.company, confirmed: activeSetup.confirmed, native: activeSetup.native,
           projects: (binding?.projects ?? []).map(project => {
             const alias = singleWorkOrder(project.name);
-            return { ...project, linked: binding!.links[project.key],
+            return { ...project, linked: linkedPlatformProject(binding!, project.key),
               suggestions: alias ? choices.filter(choice => choice.workOrder === alias).map(choice => choice.id) : [],
               newlyDiscovered: binding!.newlyDiscovered.includes(project.key) };
           }), choices, ...(binding && { root: binding.root, binding: binding.id, discoveredAt: binding.discoveredAt, held: binding.held }),
@@ -186,37 +235,37 @@ export class QboInvoices {
           mirrorSnapshot.get("configRevision") !== this.configRevision())) return result;
       if (result.setup && binding) result.setup.held = mirror.rows.filter(row =>
         sourceAllowed(row, binding) && invoiceClass(row, binding) === "verification").length;
-      const grants = new Set(request.preview ? await this.store.clientPreviewProjectIds(tx, a.root, request.scope) : a.projectIds);
-      const names = await this.projectNames(tx, a.root, [...new Set(mirror.rows.flatMap(row => row.projectIds))].filter(id => staff || grants.has(id)), !staff);
+      const grant = request.preview ? await this.previewFinanceGrant(tx, a.root, request.scope) :
+        { projectIds: a.projectIds, tenantFinance: a.tenantFinance, member: key(who.subject) };
+      const visibleRows = mirror.rows.map(row => mirror.financeScopeVersion === 1 && binding ? { ...row, projectIds: projectLinks(row, binding) } : row)
+        .filter(row => sourceAllowed(row, binding) && (staff ||
+        canReadInvoice(row, binding, grant, mirror.approvals[row.id], mirror.financeScopeVersion === 1)));
+      const names = await this.projectNames(tx, a.root, [...new Set(visibleRows.flatMap(row => row.projectIds))], !staff);
       result.syncedAt = mirror.syncedAt;
       result.freshness = connection?.scope !== tokenScope || !connection.token ? "stale" : invoiceFreshness(this.now(), mirror.syncedAt, connection.lastFailedAt);
-      const member = request.preview ? request.scope : key(who.subject);
-      result.invoices = mirror.rows.flatMap(row => {
-        if (!sourceAllowed(row, binding)) return [];
+      result.invoices = visibleRows.map(row => {
         const classification = invoiceClass(row, binding);
         const unverifiedProjects = unresolvedProject(row, binding);
         const missingProjectLink = classification === "verification" && !unverifiedProjects;
-        // A project outside the verified hierarchy cannot remain visible in the
-        // prior snapshot while a new sync is still fetching invoices.
-        if (!staff && classification === "verification") return [];
         const revision = invoiceRevision(row);
         const approval = mirror.approvals[row.id];
-        const audience = audienceOf(approval);
-        const approved = revisionOf(approval) === revision && (row.projectIds.length > 0 || Boolean(audience?.length));
-        const allowed = row.projectIds.length ? row.projectIds.every(id => names.has(id)) : Boolean(member && audience?.includes(member));
-        if (!staff && (!approved || !allowed)) return [];
+        const pdfApproved = revisionOf(approval) === revision && verifiedPdf(approval, row);
         // Finance notes and QBO identifiers belong to the staff projection exclusively.
         const view: Invoice = { id: staff ? row.id : digest(visibleScope + ":" + row.id), number: row.number,
           txnDate: row.txnDate, ...(row.dueDate && { dueDate: row.dueDate }), currency: row.currency,
           total: row.total, balance: row.balance, classification,
-          pdfAvailable: Boolean(binding && row.documentRevision && !unverifiedProjects && (staff || (!request.preview && verifiedPdf(approval, row)))),
-          projects: row.projectIds.map(id => ({ id, name: names.get(id) ?? "Unavailable project" })),
+          pdfAvailable: Boolean(binding && row.documentRevision && !unverifiedProjects && (staff || (!request.preview && classification !== "verification" && pdfApproved))),
+          projects: row.projectIds.map(id => {
+            if (staff || names.has(id)) return { id, name: names.get(id) ?? "Unavailable project" };
+            const reference = digest(visibleScope + ":finance-project:" + id).slice(0, 12);
+            return { id: "finance-" + reference, name: "Linked project · " + reference.slice(-4).toUpperCase() };
+          }),
           ...(staff && { customer: row.customer ?? row.customerId,
             ...(row.sourceProjects && { sourceProjects: row.sourceProjects.map(key => ({ key,
               name: binding?.projects.find(project => project.key === key)?.name ?? "Unverified QuickBooks project" })) }),
-            ...(unverifiedProjects && { unverifiedProjects: true }), ...(missingProjectLink && { missingProjectLink }), ...(row.note && { note: row.note }), approval: { approved, revision, pdfApproved: approved && verifiedPdf(approval, row), ...(audience?.length && { audience }) } }),
+            ...(unverifiedProjects && { unverifiedProjects: true }), ...(missingProjectLink && { missingProjectLink }), ...(row.note && { note: row.note }), approval: { revision, pdfApproved } }),
         };
-        return [view];
+        return view;
       }).sort((a, b) => b.txnDate.localeCompare(a.txnDate) || a.number.localeCompare(b.number));
       return result;
     }, { readOnly: true });
@@ -230,57 +279,39 @@ export class QboInvoices {
     return { root: a.root, scope };
   }
   async approve(tenant: string, who: VerifiedIdentity, input: Record<string, unknown>) {
-    const { id, revision, approved, audience, pdfReview } = input;
-    if (pdfReview !== undefined && (!approved || typeof pdfReview !== "string" || pdfReview.length > 2048))
+    const { id, revision, approved, pdfReview } = input;
+    if (!numericQboId(id) || typeof revision !== "string" || !/^[a-f0-9]{64}$/.test(revision) || typeof approved !== "boolean" ||
+        (approved ? typeof pdfReview !== "string" || pdfReview.length > 2048 : pdfReview !== undefined))
       throw Error("Invalid PDF review");
-    if (!numericQboId(id) || typeof revision !== "string" || !/^[a-f0-9]{64}$/.test(revision) || typeof approved !== "boolean")
-      throw Error("Invalid invoice approval");
-    if (audience !== undefined && (!Array.isArray(audience) || audience.length < 1 || audience.length > 100 ||
-        !audience.every(shortId) || new Set(audience).size !== audience.length)) throw Error("Invalid invoice audience");
     return this.transaction("approval", async tx => {
-      const { root, scope } = await this.operator(tx, tenant, who);
+      const { root } = await this.operator(tx, tenant, who);
       const ref = this.mirror(root);
       const [snap, connection] = await tx.getAll(ref, this.connection(root));
       const setup = connection.get("setup") as Setup | undefined;
       const binding = setup?.binding;
-      const effective = setup && binding ? this.bindingScope(this.companyScope(tenant, setup.company.realm), binding) : scope;
+      if (!setup?.confirmed || !binding?.customers.length || !connection.get("token")) throw Error("Forbidden");
+      const company = this.companyScope(tenant, setup.company.realm);
+      const effective = this.bindingScope(company, binding);
       const mirror = this.verifiedMirror(snap);
-      const row = mirror?.scope === effective && (setup ? setup.confirmed && binding : snap.get("configRevision") === this.configRevision()) &&
-        mirror.rows.find(candidate => candidate.id === id);
-      if (approved && row && (!sourceAllowed(row, binding) || invoiceClass(row, binding) === "verification"))
-        throw Error("Invalid unverified invoice project");
-      if (!row || !mirror || invoiceRevision(row) !== revision) throw Error("Revision conflict");
-      if (approved && (await this.projectNames(tx, root, row.projectIds, true)).size !== row.projectIds.length)
-        throw Error("Invalid unpublished invoice project");
-      if (audience !== undefined && (!approved || row.projectIds.length)) throw Error("Invalid invoice audience");
-      if (approved && !row.projectIds.length) {
-        if (!Array.isArray(audience)) throw Error("Invalid invoice audience");
-        const memberships = await tx.getAll(...audience.map(id => root.collection("memberships").doc(id)));
-        if (memberships.some(doc => {
-          const m = doc.data();
-          return m?.tenantId !== tenant || m.schemaVersion !== 2 || m.role !== "client" || m.approved !== true || m.enabled !== true ||
-            typeof m.subject !== "string" || key(m.subject) !== doc.id ||
-            (assertProjectDatabase(this.store.db).mode === "production" && (typeof m.googleSubject !== "string" || !m.googleSubject));
-        })) throw Error("Invalid invoice audience");
-      }
+      if (connection.get("scope") !== company || mirror?.scope !== effective) throw Error("Revision conflict");
+      const stored = mirror.rows.find(candidate => candidate.id === id);
+      const row = stored && mirror.financeScopeVersion === 1 ? { ...stored, projectIds: projectLinks(stored, binding) } : stored;
+      if (!row || invoiceRevision(row) !== revision) throw Error("Revision conflict");
+      if (approved && (!sourceAllowed(row, binding) || invoiceClass(row, binding) === "verification")) throw Error("Invalid unverified invoice project");
+      const approval = mirror.approvals[id], legacyAudience = audienceOf(approval);
       const approvals = { ...mirror.approvals };
       if (approved) {
-        let pdfRevision: string | undefined;
-        if (pdfReview !== undefined) {
-          try {
-            const review = JSON.parse(this.unseal(pdfReview as string, "qbo-pdf-review:" + effective + ":" + who.subject));
-            if (review.id !== id || !row.documentRevision || review.documentRevision !== row.documentRevision ||
-                review.revision !== revision || review.expires <= this.now()) throw Error();
-            pdfRevision = row.documentRevision;
-          } catch { throw Error("Revision conflict"); }
-        }
-        approvals[id] = row.projectIds.length && !pdfRevision ? revision : {
-          revision, ...(!row.projectIds.length && { audience: [...audience as string[]].sort() }), ...(pdfRevision && { pdfRevision }),
-        };
-      } else delete approvals[id];
+        try {
+          const review = JSON.parse(this.unseal(pdfReview as string, "qbo-pdf-review:" + effective + ":" + who.subject));
+          if (review.id !== id || !row.documentRevision || review.documentRevision !== row.documentRevision ||
+              review.revision !== revision || review.expires <= this.now()) throw Error();
+          approvals[id] = { revision, pdfRevision: row.documentRevision, ...(legacyAudience && { audience: legacyAudience }) };
+        } catch { throw Error("Revision conflict"); }
+      } else if (legacyAudience && approval) approvals[id] = { revision: revisionOf(approval)!, audience: legacyAudience };
+      else delete approvals[id];
       if (JSON.stringify(approvals) === JSON.stringify(mirror.approvals)) return { ok: true };
       tx.update(ref, { approvals });
-      this.audit(tx, root, who.subject, approved ? "invoice-approved" : "invoice-withdrawn", id, audience as string[] | undefined);
+      this.audit(tx, root, who.subject, approved ? "qbo-pdf-access-granted" : "qbo-pdf-access-revoked", id);
       return { ok: true };
     });
   }
@@ -439,7 +470,7 @@ export class QboInvoices {
         if (mirror?.scope === this.bindingScope(lease.scope, binding)) {
           const approvals = { ...mirror.approvals };
           const rows = mirror.rows.map(row => {
-            const next = { ...row, projectIds: projectLinks(row, links) };
+            const next = { ...row, projectIds: projectLinks(row, { ...binding, links }) };
             if (invoiceRevision(row) !== invoiceRevision(next)) delete approvals[row.id];
             return next;
           });
@@ -456,25 +487,23 @@ export class QboInvoices {
   private async pdfTarget(tx: Transaction, tenant: string, who: VerifiedIdentity, id: string) {
     const access = await this.store.access(tx, tenant, who);
     if (!this.scope(tenant) || (access.staff ? !numericQboId(id) : !/^[a-f0-9]{64}$/.test(id))) throw Error("Forbidden");
-    const [stored, link] = await tx.getAll(this.mirror(access.root), this.connection(access.root));
+    const [snapshot, link] = await tx.getAll(this.mirror(access.root), this.connection(access.root));
     const connection = link.data() as Connection | undefined;
     const setup = connection?.setup, binding = setup?.binding;
     if (!setup?.confirmed || !binding?.customers.length || !connection?.token) throw Error("Forbidden");
     const companyScope = this.companyScope(tenant, setup.company.realm);
     const scope = this.bindingScope(companyScope, binding);
-    const mirror = this.verifiedMirror(stored);
+    const mirror = this.verifiedMirror(snapshot);
     if (connection.scope !== companyScope || mirror?.scope !== scope) throw Error("Forbidden");
-    const row = mirror.rows.find(row => access.staff ? row.id === id : digest(scope + ":" + row.id) === id);
+    const stored = mirror.rows.find(row => access.staff ? row.id === id : digest(scope + ":" + row.id) === id);
+    const row = stored && mirror.financeScopeVersion === 1 ? { ...stored, projectIds: projectLinks(stored, binding) } : stored;
     if (!row?.documentRevision || !sourceAllowed(row, binding) || unresolvedProject(row, binding)) throw Error("Forbidden");
     const revision = invoiceRevision(row);
     if (!access.staff) {
       const approval = mirror.approvals[row.id];
-      if (invoiceClass(row, binding) === "verification" || revisionOf(approval) !== revision || !verifiedPdf(approval, row))
-        throw Error("Forbidden");
-      if (row.projectIds.length) {
-        if (!row.projectIds.every(project => access.projectIds.includes(project)) ||
-            (await this.projectNames(tx, access.root, row.projectIds, true)).size !== row.projectIds.length) throw Error("Forbidden");
-      } else if (!audienceOf(approval)?.includes(key(who.subject))) throw Error("Forbidden");
+      const grant = { projectIds: access.projectIds, tenantFinance: access.tenantFinance, member: key(who.subject) };
+      if (invoiceClass(row, binding) === "verification" || !canReadInvoice(row, binding, grant, approval, mirror.financeScopeVersion === 1) ||
+          revisionOf(approval) !== revision || !verifiedPdf(approval, row)) throw Error("Forbidden");
     }
     return { root: access.root, scope, row, revision, setup, binding, staff: access.staff };
   }
@@ -495,10 +524,10 @@ export class QboInvoices {
       const next = await this.discover(access, setup, binding, deadline);
       if (!next.customers.includes(row.customerId) || unresolvedProject(row, next)) throw Error("Revision conflict");
       const provider = this.provider!.forScope(setup.company.realm, next.customers, setup.company.currency);
-      const refs = { keys: new Set(next.projects.map(project => project.key)), aliases: projectAliases(next.projects) };
+      const refs = { keys: new Set(next.projects.map(project => project.key)) };
       const check = async () => {
         const current = await provider.invoiceDocument(access, row.id, refs, deadline);
-        if (!current || current.documentRevision !== row.documentRevision || current.customerId !== row.customerId || current.unverifiedProjects ||
+        if (!current || current.documentRevision !== row.documentRevision || current.customerId !== row.customerId || current.unverifiedProjects || current.conflictingProjects ||
             JSON.stringify(current.sourceProjects) !== JSON.stringify(row.sourceProjects)) throw Error("Revision conflict");
       };
       await check();
@@ -679,9 +708,9 @@ export class QboInvoices {
         await this.fence(lease, next);
         scope = this.bindingScope(lease.scope, binding);
         const discovered = await this.provider!.forScope(company.realm, next.customers, company.currency).invoices(
-          access, { keys, aliases: projectAliases(next.projects) }, deadline,
+          access, { keys }, deadline,
         );
-        rows = discovered.map(row => ({ ...row, projectIds: projectLinks(row, binding.links) }));
+        rows = discovered.map(row => ({ ...row, projectIds: projectLinks(row, next) }));
         await this.guarded(lease, async tx => {
           tx.update(lease.ref, { "setup.binding.held": rows.filter(row => invoiceClass(row, next) === "verification").length });
         }, "sync");
@@ -694,13 +723,13 @@ export class QboInvoices {
         const previous = this.verifiedMirror(await tx.get(ref));
         const approvals = Object.fromEntries(rows.filter(row => previous?.scope === scope &&
           revisionOf(previous.approvals[row.id]) === invoiceRevision(row) &&
-          (row.projectIds.length || audienceOf(previous.approvals[row.id])?.length)).map(row => {
+          (row.projectIds.length || audienceOf(previous.approvals[row.id])?.length || pdfRevisionOf(previous.approvals[row.id]))).map(row => {
             const approval = previous!.approvals[row.id];
             if (typeof approval !== "object" || !approval.pdfRevision || verifiedPdf(approval, row)) return [row.id, approval];
             const { pdfRevision: _obsolete, ...remaining } = approval;
             return [row.id, remaining];
           }));
-        const doc = { scope, rows, approvals, syncedAt, configRevision: this.configRevision() };
+        const doc = { scope, rows, approvals, syncedAt, ...(binding && { financeScopeVersion: 1 }), configRevision: this.configRevision() };
         if (Buffer.byteLength(JSON.stringify(doc), "utf8") > 700_000) throw Error("QBO invoice scope too large");
         tx.set(ref, doc);
         tx.update(lease.ref, { busy: null, lastFailedAt: null });

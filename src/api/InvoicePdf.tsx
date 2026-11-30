@@ -14,12 +14,36 @@ function pdfError(error: unknown) {
   return "The original QuickBooks invoice could not be opened. Retry or ask Morris to verify it.";
 }
 
+function downloadPdf(blob: Blob) {
+  const url = URL.createObjectURL(blob);
+  const link = Object.assign(document.createElement("a"), { href: url, download: "quickbooks-invoice.pdf" });
+  document.body.append(link); link.click(); link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 export function InvoicePdfActions(props: Props) {
   const [open, setOpen] = useState(false);
+  const [downloading, setDownloading] = useState(false);
+  const [error, setError] = useState("");
+  const pending = useRef<AbortController>(undefined);
+  useEffect(() => () => pending.current?.abort(), []);
+  async function download() {
+    const controller = new AbortController();
+    pending.current = controller; setDownloading(true); setError("");
+    try {
+      const { blob } = await props.client.invoicePdf(props.tenant, props.invoice.id, "download", controller.signal);
+      if (!controller.signal.aborted) downloadPdf(blob);
+    } catch (problem) { if (!controller.signal.aborted) setError(pdfError(problem)); }
+    finally { if (!controller.signal.aborted) setDownloading(false); }
+  }
   return <div className="mi-invoice-document">
     {props.invoice.pdfAvailable
-      ? <button type="button" className="secure-secondary" onClick={() => setOpen(true)}><FileText size={15} aria-hidden="true" /> View invoice</button>
-      : <small>Original PDF unavailable</small>}
+      ? <><button type="button" className="secure-secondary" onClick={() => setOpen(true)}><FileText size={15} aria-hidden="true" /> View invoice</button>
+        <button type="button" className="secure-secondary" disabled={downloading} onClick={() => void download()}>
+          <Download size={15} aria-hidden="true" /> {downloading ? "Downloading…" : "Download PDF"}</button></>
+      : <small>{props.invoice.classification === "verification" ? "Original PDF unavailable while the project is verified" :
+        "Original PDF available after Morris reviews it"}</small>}
+    {error && <small role="alert">{error}</small>}
     {open && <InvoicePdfDialog {...props} close={() => setOpen(false)} />}
   </div>;
 }
@@ -75,10 +99,7 @@ function InvoicePdfDialog({ client, tenant, invoice, close, onReview }: Props & 
       const { blob } = await client.invoicePdf(tenant, invoice.id, intent, controller.signal);
       if (controller.signal.aborted) return;
       if (intent === "download") {
-        const url = URL.createObjectURL(blob);
-        const link = Object.assign(document.createElement("a"), { href: url, download: "quickbooks-invoice.pdf" });
-        document.body.append(link); link.click(); link.remove();
-        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+        downloadPdf(blob);
         return;
       }
       const renderer = await import("./invoice-pdf-renderer");

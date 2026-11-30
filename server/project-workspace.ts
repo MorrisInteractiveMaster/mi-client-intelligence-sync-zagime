@@ -99,6 +99,7 @@ export class ProjectStore {
       meta,
       staff,
       platformAdmin: staff && this.platformAdminUid === who.subject,
+      tenantFinance: !staff && m?.invoiceFinance === "tenant",
       projectIds: staff
         ? ([] as string[])
         : [...new Set<string>(m!.projectIds)].sort(),

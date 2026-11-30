@@ -414,7 +414,7 @@ function ScopedClientReport({ client, tenant, month, onDenied, preview, previewT
         {activeEngagement && <ParentEngagementCard engagement={activeEngagement} period={period}
           onOpen={activeEngagement.project ? () => choose("project:" + activeEngagement.id) : undefined}
           onFilter={setStatus} />}
-        {activeEngagement && preview?.mode !== "draft" && <ProjectInvoices client={client} tenant={tenant} view={invoiceModel.view}
+        {activeEngagement && <ProjectInvoices client={client} tenant={tenant} view={invoiceModel.view}
           scope={invoiceProjectScope(activeEngagement.id, invoiceHierarchy)} />}
         {useExplorer && <ClientProjectExplorer delivery={delivery} params={location} rows={scoped} scoped={view !== "projects"}
           onOpen={openExplorerProject} managersFor={row => directoryFor(row.project.id).filter(person =>
@@ -492,8 +492,8 @@ function ScopedClientReport({ client, tenant, month, onDenied, preview, previewT
           delivery={activeProject.delivery} department={activeProject.department}
           parent={activeProject.parent && { ...activeProject.parent, budget: hierarchy[activeProject.parent.id] }}
           history={report.historyByProject?.[project.id]} descendantTotals={delegatedTotals.get(project.id)} detail />
-        {preview?.mode !== "draft" && <ProjectInvoices client={client} tenant={tenant} view={invoiceModel.view}
-          scope={invoiceProjectScope(project.id, invoiceHierarchy)} />}
+        <ProjectInvoices client={client} tenant={tenant} view={invoiceModel.view}
+          scope={invoiceProjectScope(project.id, invoiceHierarchy)} />
         {!!children.length && <section aria-label="Child projects"><h3>Child projects</h3><ul className="delivery-client-tree">{children.map(child => <li key={child.id}><button type="button" className="exec-text-button" onClick={() => choose("project:" + child.id)}>{child.name}</button></li>)}</ul></section>}
         {project.plan.basis === "monthly" && project.plan.targetSeconds > 0
           ? <DotChart report={presentReport} kind="plan" draft={preview?.mode === "draft"} onLink={choose} onOpen={trigger => openOverlay("chart", "plan", trigger)} />

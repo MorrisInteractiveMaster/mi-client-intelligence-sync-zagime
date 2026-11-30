@@ -41,6 +41,15 @@ jobs:
       - run: npm run typecheck
       - run: npm run build
       - run: npm run build:server
+      - name: Prepare invoice layout baseline for matched screenshot evidence
+        if: github.event_name == 'pull_request' && github.event.pull_request.base.sha == 'f93426eba543943f824eb8153575945700b49167'
+        run: |
+          git fetch --depth=1 origin f93426eba543943f824eb8153575945700b49167
+          BASELINE="$RUNNER_TEMP/mi-invoice-baseline"
+          mkdir -p "$BASELINE"
+          git archive f93426eba543943f824eb8153575945700b49167 | tar -x -C "$BASELINE"
+          ln -s "$PWD/node_modules" "$BASELINE/node_modules"
+          echo "MI_INVOICE_BASELINE_ROOT=$BASELINE" >> "$GITHUB_ENV"
       - run: npm run test:security
         env:
           FIREBASE_CLI_DISABLE_UPDATE_CHECK: "true"

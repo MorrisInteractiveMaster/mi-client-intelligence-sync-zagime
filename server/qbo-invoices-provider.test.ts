@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { invoiceState } from "../src/projects/invoices";
+import { invoicePercent, invoiceRatio, invoiceState, settlementRatio } from "../src/projects/invoices";
 import { projectInvoice, qboConfig, QboInvoicesProvider } from "./qbo-invoices-provider";
 
 const env = {
@@ -83,12 +83,17 @@ test("queries Invoice only, pages exact verified customer IDs and rejects unrela
 });
 
 test("resolves native and child job project refs, retaining unresolved ownership for review", () => {
-  const refs = { keys: new Set(["job:401", "project:351"]), aliases: new Map([["WO1267.1", "job:401"]]) };
+  const refs = { keys: new Set(["job:401", "project:351"]) };
   const scope = { ...config, mappings: [] };
-  assert.deepEqual(projectInvoice(row, scope, refs)?.sourceProjects, ["job:401", "project:351"]);
-  const job = projectInvoice({ ...row, ProjectRef: { value: "401" }, Line: [] }, scope, refs)!;
+  assert.deepEqual(projectInvoice({ ...row, Line: [{ SalesItemLineDetail: { CustomerRef: { value: "401" } } }] }, scope, refs)?.sourceProjects, ["job:401", "project:351"]);
+  const job = projectInvoice({ ...row, CustomerRef: { value: "401" }, ProjectRef: undefined, Line: [] }, scope, refs)!;
   assert.deepEqual(job.sourceProjects, ["job:401"]);
   assert.equal(job.unverifiedProjects, false);
+  const sameDigits = projectInvoice({ ...row, ProjectRef: { value: "401" }, Line: [] }, scope, refs)!;
+  assert.deepEqual(sameDigits.sourceProjects, ["project:401"]);
+  assert.equal(sameDigits.unverifiedProjects, true);
+  const conflicting = projectInvoice({ ...row, Line: [{ CustomerRef: { value: "999" } }] }, scope, refs)!;
+  assert.equal(conflicting.conflictingProjects, true);
   const unresolved = projectInvoice({ ...row, ProjectRef: { value: "888" }, Line: [] }, scope, refs)!;
   assert.equal(unresolved.unverifiedProjects, true);
   assert.equal(unresolved.balance, 9511);
@@ -96,6 +101,7 @@ test("resolves native and child job project refs, retaining unresolved ownership
   const direct = projectInvoice({ ...row, ProjectRef: undefined, Line: [] }, scope, refs)!;
   assert.deepEqual(direct.sourceProjects, []);
   assert.equal(direct.unverifiedProjects, false);
+  assert.equal(projectInvoice({ ...row, ProjectRef: undefined }, scope, refs)?.projectHint, true);
   assert.notEqual(projectInvoice({ ...row, PrivateNote: "edited" }, scope, refs)?.documentRevision,
     projectInvoice(row, scope, refs)?.documentRevision);
 });
@@ -111,4 +117,16 @@ test("rejects truncated pages and invalid provider PDF documents", async () => {
     }));
     await assert.rejects(invalid.invoicePdf("test", "700", AbortSignal.timeout(1000)), /qbo_invoice_pdf_unavailable/);
   }
+});
+
+test("financial shares are ratios until display and exceptional adjustments invalidate settlement", () => {
+  assert.equal(invoicePercent(invoiceRatio(1_776_537, 2_465_600)), 72);
+  assert.equal(invoicePercent(invoiceRatio(689_063, 2_465_600)), 28);
+  assert.equal(invoicePercent(settlementRatio([{ total: 18_731_637, balance: 2_465_600 }])), 87);
+  for (const [part, whole, expected] of [[0, 100, 0], [100, 100, 100], [101, 100, undefined], [-1, 100, undefined],
+    [0, 0, undefined], [1, 3, 33]] as const) assert.equal(invoicePercent(invoiceRatio(part, whole)), expected);
+  assert.equal(invoicePercent(72.05), undefined);
+  assert.equal(invoicePercent(settlementRatio([{ total: 100, balance: -1 }])), undefined);
+  assert.equal(invoicePercent(settlementRatio([{ total: 100, balance: 120 }])), undefined);
+  assert.equal(invoicePercent(settlementRatio([{ total: -15, balance: 0 }])), undefined);
 });
