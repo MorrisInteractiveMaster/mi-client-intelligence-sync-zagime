@@ -277,8 +277,20 @@ test("invoice connection, mirror, publication, and responsive workspaces are ten
         "Select a customer", "Zagimē Synthetic Nation · Active · Ref. ending 600",
         "Zagimē Synthetic Nation Foundation · Active · Ref. ending 900",
       ]);
+      const searchInput = await setup.getByRole("searchbox", { name: "Search for a customer" }).boundingBox();
+      const searchButton = await setup.getByRole("button", { name: "Search", exact: true }).boundingBox();
+      assert.ok(searchInput && searchButton);
+      assert.ok(Math.abs((searchInput.y + searchInput.height) - (searchButton.y + searchButton.height)) <= 1);
       await page.screenshot({ path: join(evidence, "qbo-customer-discovery-1440.png"), fullPage: true, animations: "disabled" });
       await picker.selectOption("600");
+      await page.setViewportSize({ width: 390, height: 844 });
+      await picker.scrollIntoViewIfNeeded();
+      assert.ok(await page.locator("body").evaluate(body => body.scrollWidth <= window.innerWidth));
+      const mobilePicker = await picker.boundingBox();
+      assert.ok(mobilePicker && mobilePicker.x >= 0 && mobilePicker.x + mobilePicker.width <= 390);
+      await page.screenshot({ path: join(evidence, "qbo-customer-picker-390.png"), animations: "disabled" });
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.evaluate(() => window.scrollTo(0, 0));
       page.once("dialog", dialog => dialog.accept());
       await setup.getByRole("button", { name: "Confirm customer binding" }).click();
       await setup.getByText(/1 customer page checked · 100 customer records examined/).waitFor();
