@@ -176,9 +176,11 @@ export function Invoices({ client, tenant, staff, model, bannerActions }: {
     setNotice("");
     setFailure("");
     try {
-      const result = await client.call<{ count?: number }>(tenant, "invoices/" + action, { method: "POST", body });
+      const result = await client.call<{ count?: number; revoked?: boolean }>(tenant, "invoices/" + action, { method: "POST", body });
       setNotice(action === "sync" ? result.count + " invoices synced from QuickBooks Online." : action === "disconnect" ?
-        "QuickBooks Online disconnected. The invoice mirror has been removed." : body.approved ? "Invoice approved for eligible client members." : "Client invoice approval withdrawn.");
+        (result.revoked === false ?
+          "Disconnected from this workspace. QuickBooks could not confirm revocation. Review access in QuickBooks." :
+          "QuickBooks Online disconnected. Synced invoices and client approvals were cleared.") : body.approved ? "Invoice approved for eligible client members." : "Client invoice approval withdrawn.");
       reload();
     } catch (problem) {
       reload();

@@ -1,5 +1,5 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from "node:crypto";
-import type { DocumentReference, Transaction } from "firebase-admin/firestore";
+import type { DocumentReference, DocumentSnapshot, ReadOnlyTransactionOptions, Transaction } from "firebase-admin/firestore";
 import { deliveryDate } from "../src/projects/delivery";
 import { invoiceFreshness, type Invoice, type InvoiceView } from "../src/projects/invoices";
 import type { VerifiedIdentity } from "./contracts";
@@ -8,7 +8,7 @@ import { assertProductionTenant, assertProjectDatabase } from "./database-target
 import { key } from "./firestore-store";
 import type { QboCompany, QboCustomer, QboDiscoveryProgress, QboProjectChoice, QboSetup, QboSourceProject } from "../src/projects/qbo-discovery";
 import { type CustomerSearchState, customerQueryTerm, verifiedDescendants } from "./qbo-discovery-provider";
-import { QboDiscoveryError, qboDiagnostic } from "./qbo-diagnostics";
+import { QboDiscoveryError, qboDiagnostic, qboStorageFailure, type QboStorageOperation } from "./qbo-diagnostics";
 import { numericQboId, type InvoiceSource, type QboInvoicesProvider } from "./qbo-invoices-provider";
 
 type Approval = string | { revision: string; audience: string[] };
@@ -92,6 +92,24 @@ export class QboInvoices {
   }
   private connection(root: DocumentReference) { return root.collection("invoiceIntegration").doc("connection"); }
   private mirror(root: DocumentReference) { return root.collection("invoiceIntegration").doc("mirror"); }
+  private async transaction<T>(operation: QboStorageOperation, step: (tx: Transaction) => Promise<T>,
+    options?: ReadOnlyTransactionOptions) {
+    try {
+      return await this.store.db.runTransaction(step, options);
+    } catch (error) {
+      if (qboStorageFailure(operation, error)) throw new QboDiscoveryError("qbo_discovery_storage");
+      throw error;
+    }
+  }
+  private verifiedMirror(snapshot: DocumentSnapshot): Mirror | undefined {
+    const doc = snapshot.data() as Mirror | { invalidated: true } | undefined;
+    return doc && "scope" in doc ? doc : undefined;
+  }
+  private invalidateMirror(tx: Transaction, root: DocumentReference) {
+    // Replace all fields. An unscoped marker is invisible even to earlier readers
+    // and a later sync cannot carry forward rows or approvals from it.
+    tx.set(this.mirror(root), { invalidated: true });
+  }
   private seal(token: string, scope: string) {
     const iv = randomBytes(12);
     const cipher = createCipheriv("aes-256-gcm", this.provider!.config.key, iv);
@@ -117,7 +135,7 @@ export class QboInvoices {
   }
   async read(tenant: string, who: VerifiedIdentity, request: { preview?: boolean; scope?: string } = {}): Promise<InvoiceView> {
     const scope = this.scope(tenant);
-    return this.store.db.runTransaction(async tx => {
+    return this.transaction("read", async tx => {
       const a = await this.store.access(tx, tenant, who);
       if (request.preview && !a.staff) throw Error("Forbidden");
       const staff = a.staff && !request.preview;
@@ -125,7 +143,7 @@ export class QboInvoices {
         ...(staff && { configured: Boolean(scope), canManage: true, connected: false }) };
       if (!scope) return empty;
       const [mirrorSnapshot, connectionSnapshot] = await tx.getAll(this.mirror(a.root), this.connection(a.root));
-      const mirror = mirrorSnapshot.data() as Mirror | undefined;
+      const mirror = this.verifiedMirror(mirrorSnapshot);
       const connection = connectionSnapshot.data() as Connection | undefined;
       const activeSetup = connection?.setup;
       const binding = activeSetup?.binding;
@@ -192,14 +210,14 @@ export class QboInvoices {
       throw Error("Invalid invoice approval");
     if (audience !== undefined && (!Array.isArray(audience) || audience.length < 1 || audience.length > 100 ||
         !audience.every(shortId) || new Set(audience).size !== audience.length)) throw Error("Invalid invoice audience");
-    return this.store.db.runTransaction(async tx => {
+    return this.transaction("approval", async tx => {
       const { root, scope } = await this.operator(tx, tenant, who);
       const ref = this.mirror(root);
       const [snap, connection] = await tx.getAll(ref, this.connection(root));
       const setup = connection.get("setup") as Setup | undefined;
       const binding = setup?.binding;
       const effective = setup && binding ? this.bindingScope(this.companyScope(tenant, setup.company.realm), binding) : scope;
-      const mirror = snap.data() as Mirror | undefined;
+      const mirror = this.verifiedMirror(snap);
       const row = mirror?.scope === effective && (setup ? setup.confirmed && binding : snap.get("configRevision") === this.configRevision()) &&
         mirror.rows.find(candidate => candidate.id === id);
       if (approved && row && (row.unverifiedProjects || binding && (!binding.customers.includes(row.customerId) ||
@@ -235,7 +253,7 @@ export class QboInvoices {
   }
   async connect(tenant: string, who: VerifiedIdentity) {
     const state = randomBytes(32).toString("base64url");
-    return this.store.db.runTransaction(async tx => {
+    return this.transaction("connect", async tx => {
       const { root } = await this.operator(tx, tenant, who);
       const ref = this.connection(root);
       const existing = (await tx.get(ref)).data() as Connection | undefined;
@@ -247,7 +265,7 @@ export class QboInvoices {
   }
   private async claim(authorize: Authorize, callback?: { state: string; realm: string; actor: string }) {
     const id = randomUUID();
-    return this.store.db.runTransaction(async tx => {
+    return this.transaction("claim", async tx => {
       const { root, scope } = await authorize(tx);
       const ref = this.connection(root);
       const current = (await tx.get(ref)).data() as Connection | undefined;
@@ -264,8 +282,9 @@ export class QboInvoices {
       return { id, root, ref, scope: tokenScope, token: current?.token, setup: current?.setup };
     });
   }
-  private async guarded<T>(lease: Awaited<ReturnType<QboInvoices["claim"]>>, step: (tx: Transaction, current: Connection) => Promise<T>) {
-    return this.store.db.runTransaction(async tx => {
+  private async guarded<T>(lease: Awaited<ReturnType<QboInvoices["claim"]>>, step: (tx: Transaction, current: Connection) => Promise<T>,
+    operation: QboStorageOperation = "write") {
+    return this.transaction(operation, async tx => {
       const current = (await tx.get(lease.ref)).data() as Connection;
       if (current?.busy?.id !== lease.id) throw Error("Revision conflict");
       return step(tx, current);
@@ -298,10 +317,11 @@ export class QboInvoices {
     try {
       // Refresh tokens rotate. A lost response must not be retried automatically.
       const token = await this.provider!.token({ refresh: this.unseal(lease.token!, lease.scope) });
-      await this.guarded(lease, async tx => { tx.update(lease.ref, { token: this.seal(token.refresh, lease.scope) }); });
+      await this.guarded(lease, async tx => { tx.update(lease.ref, { token: this.seal(token.refresh, lease.scope) }); }, "token-rotation");
       qboDiagnostic("refresh", { outcome: "ok", durationMs: Date.now() - start, providerStatus: 200 });
       return token.access;
     } catch (error) {
+      if (error instanceof QboDiscoveryError && error.code === "qbo_discovery_storage") throw error;
       const providerStatus = error instanceof QboDiscoveryError ? error.providerStatus : undefined;
       qboDiagnostic("refresh", { outcome: "failed", durationMs: Date.now() - start, code: "qbo_discovery_token", providerStatus });
       throw new QboDiscoveryError("qbo_discovery_token", 503, providerStatus);
@@ -374,7 +394,7 @@ export class QboInvoices {
         const project = (await this.projectNames(tx, lease.root, [projectId], false)).get(projectId);
         if (!project) throw Error("Invalid project link target");
         const mirrorRef = this.mirror(lease.root);
-        const mirror = (await tx.get(mirrorRef)).data() as Mirror | undefined;
+        const mirror = this.verifiedMirror(await tx.get(mirrorRef));
         const links = { ...binding.links, [source]: projectId };
         tx.update(lease.ref, { "setup.binding.links": links });
         if (mirror?.scope === this.bindingScope(lease.scope, binding)) {
@@ -426,7 +446,7 @@ export class QboInvoices {
   }
   private async saveDiscovery(lease: Awaited<ReturnType<QboInvoices["claim"]>>, pending: PendingDiscovery) {
     try {
-      await this.guarded(lease, async tx => { tx.update(lease.ref, { "setup.pendingDiscovery": pending }); });
+      await this.guarded(lease, async tx => { tx.update(lease.ref, { "setup.pendingDiscovery": pending }); }, "discovery-checkpoint");
     } catch {
       qboDiagnostic("binding", { outcome: "failed", operation: pending.id, page: pending.pages, code: "qbo_discovery_storage" });
       throw new QboDiscoveryError("qbo_discovery_storage");
@@ -476,9 +496,9 @@ export class QboInvoices {
       try {
         await this.guarded(lease, async tx => {
           tx.update(lease.ref, { "setup.binding": next, "setup.pendingDiscovery": null, lastFailedAt: null });
-          tx.delete(this.mirror(lease.root));
+          this.invalidateMirror(tx, lease.root);
           this.audit(tx, lease.root, actor, "qbo-customer-bound", root.id);
-        });
+        }, "binding-finalization");
       } catch { throw new QboDiscoveryError("qbo_discovery_storage"); }
       qboDiagnostic("binding", { outcome: "ok", operation: pending.id, page: pending.pages, examined: pending.examined });
       qboDiagnostic("projects", { outcome: "ok", operation: pending.id, examined: pending.examined,
@@ -519,7 +539,7 @@ export class QboInvoices {
     const projects = new Set(next.projects.map(project => project.key));
     await this.guarded(lease, async tx => {
       const ref = this.mirror(lease.root);
-      const mirror = (await tx.get(ref)).data() as Mirror | undefined;
+      const mirror = this.verifiedMirror(await tx.get(ref));
       tx.update(lease.ref, { "setup.binding": next });
       if (mirror?.scope !== this.bindingScope(lease.scope, next)) return;
       const approvals = { ...mirror.approvals };
@@ -527,7 +547,7 @@ export class QboInvoices {
         if (!customers.has(row.customerId) || row.sourceProjects?.some(key => !projects.has(key))) delete approvals[row.id];
       }
       tx.update(ref, { approvals });
-    });
+    }, "sync");
   }
 
   private async synchronize(authorize: Authorize, actor: string) {
@@ -560,14 +580,14 @@ export class QboInvoices {
         rows = discovered.filter(row => !row.unverifiedProjects).map(row => ({ ...row, projectIds: projectLinks(row, binding.links) }));
         await this.guarded(lease, async tx => {
           tx.update(lease.ref, { "setup.binding.held": discovered.length - rows.length });
-        });
+        }, "sync");
       } else {
         rows = await this.provider!.invoices(access);
       }
       const syncedAt = new Date(this.now()).toISOString();
       await this.guarded(lease, async tx => {
         const ref = this.mirror(lease.root);
-        const previous = (await tx.get(ref)).data() as Mirror | undefined;
+        const previous = this.verifiedMirror(await tx.get(ref));
         const approvals = Object.fromEntries(rows.filter(row => previous?.scope === scope &&
           revisionOf(previous.approvals[row.id]) === invoiceRevision(row) &&
           (row.projectIds.length || audienceOf(previous.approvals[row.id])?.length)).map(row => [row.id, previous!.approvals[row.id]]));
@@ -576,26 +596,34 @@ export class QboInvoices {
         tx.set(ref, doc);
         tx.update(lease.ref, { busy: null, lastFailedAt: null });
         this.audit(tx, lease.root, actor, "qbo-invoices-synced", lease.root.id);
-      });
+      }, "sync");
       return { count: rows.length };
     } catch (error) {
       await this.guarded(lease, async tx => {
         tx.update(lease.ref, { lastFailedAt: new Date(this.now()).toISOString() });
         this.audit(tx, lease.root, actor, "qbo-invoices-sync-failed", lease.root.id);
-      }).catch(() => undefined);
+      }, "sync").catch(() => undefined);
       throw error;
     } finally { await this.release(lease); }
   }
   async disconnect(tenant: string, who: VerifiedIdentity) {
     const lease = await this.claim(tx => this.operator(tx, tenant, who));
     try {
-      await this.provider!.revoke(this.unseal(lease.token!, lease.scope));
-      await this.guarded(lease, async tx => {
-        tx.delete(lease.ref);
-        tx.delete(this.mirror(lease.root));
+      const token = this.unseal(lease.token!, lease.scope);
+      await this.guarded(lease, async (tx, current) => {
+        // Clear OAuth state and financial visibility first, retaining the lease
+        // until the provider call finishes so a reconnect cannot race revocation.
+        tx.set(lease.ref, { busy: current.busy! });
+        this.invalidateMirror(tx, lease.root);
         this.audit(tx, lease.root, who.subject, "qbo-invoices-disconnected", tenant);
-      });
-      return { ok: true };
+      }, "disconnect");
+      try {
+        await this.provider!.revoke(token);
+        return { ok: true, revoked: true };
+      } catch {
+        qboDiagnostic("disconnect", { outcome: "failed", code: "qbo_revocation_unconfirmed" });
+        return { ok: true, revoked: false };
+      }
     } finally { await this.release(lease); }
   }
 }

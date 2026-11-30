@@ -2,6 +2,70 @@
 
 An active, verified Morris employee with access to the tenant connects QuickBooks, confirms the company identity and chooses the customer in **Invoices**. The platform persists the verified company realm, customer root and reviewed links in the existing named Firestore database. QuickBooks Time keeps its independent 06:00 America/Regina job. Invoice automation retains its separate 07:00 America/Regina schedule.
 
+## V6.3.2 · Resume the saved binding with the restricted Firestore role
+
+On November 30, 2026, production refreshed OAuth, verified the customer, discovered four candidate jobs or projects, and saved the discovery checkpoint. Finalization then returned `qbo_discovery_storage` at 15:39:51 and 15:45:09 UTC. The deployed finalization called a document delete, which requires `datastore.entities.delete`. The reviewed production role has only database get and metadata get, entity create, get, list and update. This confirms a permission mismatch. The original Firestore exception was suppressed, so permission denial is the inferred cause of those exact requests. [Firestore Native mode permissions](https://docs.cloud.google.com/firestore/native/docs/security/iam#required_permissions_for_api_methods)
+
+V6.3.2 commits the new binding, clears the checkpoint, overwrites the old mirror with an unscoped marker, and appends the audit event in one transaction. The marker contains no invoice rows, approvals, scope, or sync time. Both views report balances unavailable until a successful complete sync establishes the new mirror. Same-company reconnect preserves the current binding and approvals. A confirmed disconnect clears persisted OAuth state and the mirror before attempting remote revocation. If Intuit cannot confirm revocation, the workspace stays disconnected and tells staff to review access in QuickBooks.
+
+| QBO write path | Firestore changes |
+| --- | --- |
+| Connect, reconnect, token refresh and leases | Create or update connection and audit documents. |
+| Discovery checkpoint and cancellation | Update checkpoint fields. Cancellation keeps the current binding and mirror. |
+| First binding and replacement | Update the connection, replace the entire mirror with a marker, and create an audit document atomically. |
+| Project linking, invoice approval and withdrawal | Update links, mirror rows or the approval map. Removing an approval from a map does not delete a document. |
+| Manual and scheduled sync | Update the scope fence and status, replace the mirror after a successful full sync, and create audit events. |
+| Confirmed disconnect | Replace the connection with a temporary lease-only record and the mirror with an unscoped marker. Release the lease after revocation completes or times out. |
+
+The emulator suite applies the production role's six-permission allowlist at the Admin SDK RPC boundary. It proves that direct and transactional document deletions are denied. The lifecycle exercises a failed atomic finalization, a saved stage-scope checkpoint with four jobs, retry without reauthorizing, manual and scheduled synchronization, linking, approval and withdrawal, balance refresh, binding replacement, disconnect and reconnect.
+
+### Image-only rollout
+
+After merge, use the reviewed **merged** SHA. In Cloud Shell, define and run the [read-only preflight](#1--read-only-production-preflight), and define `qbuild`, `qcandidate_image_only`, `qpromote` and `qrollback` from this runbook. Set the approved public build settings and source bucket in the build section. Use the current serving revision as the runtime reference. Skip the secret provisioning section for this release.
+
+```bash
+qcheck_v632_role() {
+  local expected actual
+  expected=$(printf '%s\n' datastore.databases.get datastore.databases.getMetadata \
+    datastore.entities.create datastore.entities.get datastore.entities.list datastore.entities.update | LC_ALL=C sort)
+  actual=$(qg iam roles describe miClientProductionData --project="$Q_PROJECT" --format=json |
+    jq -er '.includedPermissions | sort | join("\n")') || return 1
+  [[ "$actual" == "$expected" ]] || return 1
+}
+
+qcandidate_v632() {
+  Q_READY=0
+  local prior="${Q_PRIOR:-}"
+  local serving="${prior%=100}"
+  [[ "$serving" =~ ^mi-client-prod-dashboard-[a-z0-9-]+$ && "$prior" == "$serving=100" ]] || return 1
+  qcheck_v632_role || return 1
+  qcandidate_image_only "$serving" manual-only
+}
+
+qdiagnose_v632_storage() {
+  local revision="${1:-${Q_REV:-}}"
+  [[ "$revision" =~ ^mi-client-prod-dashboard-[a-z0-9-]+$ ]] || return 1
+  qg logging read "resource.type=\"cloud_run_revision\" AND resource.labels.revision_name=\"$revision\" AND jsonPayload.event=\"qbo_storage\"" \
+    --project="$Q_PROJECT" --freshness=24h --limit=100 \
+    --format='table(timestamp,jsonPayload.operation,jsonPayload.classification)'
+}
+
+# Read-only role check after preflight:
+# qcheck_v632_role
+# After build approval, with the reviewed merged SHA and public build settings:
+# qbuild
+# Record the successful regional build ID in Q_BUILD, then after candidate approval:
+# qcandidate_v632
+# After successful candidate verification and separate traffic approval:
+# qpromote "$Q_REV"
+# If needed, use the recorded prior traffic for rollback:
+# qrollback
+```
+
+At the canonical production origin, open **Invoices** as authorized Morris staff. Keep the existing connection and confirmed company. Use **Retry discovery** or **Resume discovery** for the saved customer. A checkpoint older than 15 minutes rechecks hierarchy pages under the same saved operation ID before finalization. Verify **Customer setup complete**, check discovered projects and links, and confirm **Sync invoices** is available. Confirm balances show as unavailable before the first successful sync. Run one staff-only **Sync invoices** and reconcile the scope, currency, totals and balances. Verify client invoice visibility separately using an approved profile. Keep automatic invoice synchronization disabled until reconciliation. Do not test disconnect or a customer replacement against the existing production binding.
+
+If a write fails, use `qdiagnose_v632_storage "$Q_REV"` and the existing discovery log command. Storage entries contain the allowlisted operation and classification only, such as `permission-denied`, `transaction-conflict`, `invalid-document-data`, `storage-timeout`, or `failed-precondition`. They contain no raw Firestore error, document data, or provider response. Rolling back the image does not restore cleared snapshots or approvals. V6.3.1 ignores the unscoped marker and can read a completed binding, but its delete-based finalization and disconnect remain incompatible with the restricted role.
+
 ## V6.3.1 · Search the connected company without reconnecting
 
 V6.3 automatically checked five 100-record pages before yielding to manual navigation. That limit could miss a valid customer late in a large company directory. The production observations establish that the old search did not find the expected record. They do not establish its exact position or why following pages manually failed.
