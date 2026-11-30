@@ -493,7 +493,14 @@ test("invoice lifecycle and responsive workspaces use the restricted production 
       await accessTrigger.click();
       await drawer.getByRole("searchbox", { name: "Find a client profile" }).waitFor();
       assert.match(await drawer.evaluate(node => getComputedStyle(node).transitionDuration), /0.2s/);
-      assert.ok((await drawer.boundingBox())!.width <= 390);
+      const mobileDrawer = await drawer.evaluate(async node => {
+        await Promise.allSettled(node.getAnimations().map(animation => animation.finished));
+        const bounds = node.getBoundingClientRect();
+        return { viewport: innerWidth, layout: node.offsetWidth, left: bounds.left, right: bounds.right };
+      });
+      assert.equal(mobileDrawer.viewport, 390);
+      assert.ok(mobileDrawer.layout <= mobileDrawer.viewport && mobileDrawer.left >= -0.5 && mobileDrawer.right <= mobileDrawer.viewport + 0.5,
+        JSON.stringify(mobileDrawer));
       await ownerPage.screenshot({ path: join(evidence, "v635-finance-access-drawer-390-dark.png"), animations: "disabled" });
       await drawer.getByRole("button", { name: "Close finance access" }).click();
       await drawer.waitFor({ state: "hidden" });
