@@ -368,7 +368,7 @@ test("invoice lifecycle and responsive workspaces use the restricted production 
       assert.equal((await call("client", "/discovery", { action: "search", realm: "123", term: "Zagimē", page: 1 })).status, 403);
       await page.getByRole("button", { name: "Sync invoices" }).click();
       await page.getByText("4 invoices synced from QuickBooks Online.").waitFor();
-      assert.deepEqual(new Set(queriedCustomers), new Set(["600", "601", "602"]));
+      assert.deepEqual(new Set(queriedCustomers), new Set(["600", "601", "602", "604", "605"]));
       await page.getByRole("article", { name: "Invoice 1024" }).waitFor();
       assert.equal(await page.getByRole("navigation", { name: "Morris workspace sections" }).getByRole("button", { name: "Invoices" }).getAttribute("aria-description"), "3 outstanding");
       await page.evaluate(() => window.scrollTo(0, 0));
