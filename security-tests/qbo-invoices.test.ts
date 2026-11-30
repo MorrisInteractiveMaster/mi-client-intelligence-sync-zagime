@@ -16,8 +16,9 @@ import { invoiceSchedulePath } from "../server/qbo-invoice-scheduler";
 import { QboInvoices } from "../server/qbo-invoices";
 import { QboInvoicesProvider } from "../server/qbo-invoices-provider";
 import { projectView, type Project } from "../src/projects/model";
+import { restrictQboFirestore } from "./qbo-firestore-role";
 
-test("invoice connection, mirror, publication, and responsive workspaces are tenant scoped", { timeout: 160_000 }, async () => {
+test("invoice lifecycle and responsive workspaces use the restricted production Firestore permissions", { timeout: 160_000 }, async () => {
   const runtime = firebaseRuntime("emulator", "demo-mi-security", "mi-client-staging");
   const tenant = "synthetic-invoice-browser";
   const directory = await mkdtemp(join(tmpdir(), "mi-qbo-invoices-"));
@@ -37,6 +38,14 @@ test("invoice connection, mirror, publication, and responsive workspaces are ten
     });
   const timeSentinel = root.collection("timeMappings").doc("invoice-isolation-check");
   await timeSentinel.set({ untouched: true });
+  const restricted = restrictQboFirestore(runtime.db);
+  const withoutDelete = { code: 7 };
+  await assert.rejects(timeSentinel.delete(), withoutDelete);
+  await assert.rejects(runtime.db.runTransaction(async tx => { tx.delete(timeSentinel); }), withoutDelete);
+  assert.deepEqual(restricted.denied.splice(0), ["datastore.entities.delete", "datastore.entities.delete"]);
+  const integration = root.collection("invoiceIntegration");
+  const connectionRef = integration.doc("connection");
+  const mirrorRef = integration.doc("mirror");
   const now = () => new Date("2026-11-27T16:00:00Z").getTime();
   const store = new ProjectStore(runtime.db, "owner");
   const projects = new ProjectBackend(store, { async verify(value) {
@@ -54,11 +63,13 @@ test("invoice connection, mirror, publication, and responsive workspaces are ten
   const next = { ...fixture, Id: "3", DocNumber: "1030", TotalAmt: 2100, Balance: 2100, DueDate: "2026-12-04", Line: [] };
   let queryBarrier: Promise<void> | undefined;
   let reportQuery: (() => void) | undefined;
-  let fixtureRows = [fixture, paid, next, unmapped], refreshes = 0, disconnected = false, upstreamFailure = false;
+  let fixtureRows = [fixture, paid, next, unmapped], refreshes = 0, grants = 0, disconnected = false, upstreamFailure = false, revokeFailure = false;
   const customers = [
     { Id: "600", DisplayName: "Zagimē Synthetic Nation", Active: true },
     { Id: "601", DisplayName: "WO1267 — Regular consulting", Job: true, ParentRef: { value: "600" }, Active: true },
     { Id: "602", DisplayName: "WO1267.1 — Historical review", Job: true, ParentRef: { value: "601" }, Active: false },
+    { Id: "604", DisplayName: "Third scoped job", Job: true, ParentRef: { value: "601" }, Active: true },
+    { Id: "605", DisplayName: "Fourth scoped job", Job: true, ParentRef: { value: "604" }, Active: true },
     { Id: "900", DisplayName: "Zagimē Synthetic Nation Foundation", Active: true },
   ];
   const qualified = (row: typeof customers[number], depth = 0): string => {
@@ -82,14 +93,23 @@ test("invoice connection, mirror, publication, and responsive workspaces are ten
     const url = new URL(String(input));
     if (url.pathname.endsWith("tokens/bearer")) {
       const form = init?.body as URLSearchParams;
-      if (form.get("grant_type") === "authorization_code") assert.equal(form.get("code"), "synthetic-code");
+      if (form.get("grant_type") === "authorization_code") {
+        assert.equal(form.get("code"), "synthetic-code");
+        grants++;
+      }
       else {
         assert.equal(form.get("refresh_token"), "synthetic-refresh-" + refreshes);
         refreshes++;
       }
       return Response.json({ access_token: "synthetic-access", refresh_token: "synthetic-refresh-" + refreshes });
     }
-    if (url.pathname.endsWith("tokens/revoke")) { disconnected = true; return new Response(null, { status: 200 }); }
+    if (url.pathname.endsWith("tokens/revoke")) {
+      assert.equal(JSON.parse(String(init?.body)).token, "synthetic-refresh-" + refreshes);
+      assert.deepEqual((await mirrorRef.get()).data(), { invalidated: true });
+      assert.equal((await connectionRef.get()).get("token"), undefined);
+      disconnected = true;
+      return new Response(null, { status: revokeFailure ? 503 : 200 });
+    }
     if (url.pathname.endsWith("/companyinfo/124")) return new Response(null, { status: 403 });
     if (url.pathname.endsWith("/companyinfo/123")) return Response.json({ CompanyInfo: { CompanyName: "Synthetic Morris Company" } });
     if (url.pathname.endsWith("/preferences")) return Response.json({ Preferences: { CurrencyPrefs: { HomeCurrency: { value: "CAD" } } } });
@@ -262,7 +282,7 @@ test("invoice connection, mirror, publication, and responsive workspaces are ten
       await setup.getByRole("searchbox", { name: "Search for a customer" }).fill("ZAGIME");
       assert.equal(await setup.getByRole("combobox", { name: "QuickBooks customer directory" }).count(), 0);
       await setup.getByRole("button", { name: "Search", exact: true }).click();
-      await setup.getByText(/Checking company inventory: 1,000 of 10,044 records checked/).waitFor();
+      await setup.getByText(/Checking company inventory: 1,000 of 10,046 records checked/).waitFor();
       assert.equal(await setup.getByText(/No matching customers/).count(), 0);
       await page.screenshot({ path: join(evidence, "qbo-search-inventory-progress-1440.png"), animations: "disabled" });
       await setup.getByRole("alert").filter({ hasText: "QuickBooks is limiting requests" }).waitFor();
@@ -307,8 +327,25 @@ test("invoice connection, mirror, publication, and responsive workspaces are ten
       await page.reload();
       await setup.getByRole("button", { name: "Retry discovery" }).waitFor();
       pauseDiscovery = false;
+      restricted.failNextInvalidation();
       await setup.getByRole("button", { name: "Retry discovery" }).click();
-      await setup.getByText("3 discovered projects and jobs · 0 linked").waitFor();
+      await setup.getByText("The workspace could not save discovery progress. Retry discovery from the last saved checkpoint.").waitFor();
+      const saved = await connectionRef.get();
+      assert.equal(saved.get("setup.pendingDiscovery.stage"), "scope");
+      assert.equal(saved.get("setup.pendingDiscovery.rows").length, 4);
+      assert.equal(saved.get("setup.pendingDiscovery.id"), checkpoint.id);
+      assert.equal(saved.get("setup.binding"), undefined);
+      assert.equal(saved.get("setup.confirmed"), true);
+      assert.ok(saved.get("token") && !saved.get("token").includes("synthetic-refresh"));
+      assert.equal((await mirrorRef.get()).exists, false);
+      assert.equal((await (await call("client")).json()).freshness, "unavailable");
+      const grantsBeforeResume = grants;
+      await setup.getByRole("button", { name: "Retry discovery" }).click();
+      await setup.getByText("5 discovered projects and jobs · 0 linked").waitFor();
+      assert.equal(grants, grantsBeforeResume, "resuming a persisted checkpoint uses the existing OAuth grant");
+      assert.equal((await connectionRef.get()).get("setup.pendingDiscovery"), null);
+      assert.equal((await connectionRef.get()).get("setup.binding.id"), checkpoint.id);
+      assert.deepEqual((await mirrorRef.get()).data(), { invalidated: true });
       assert.deepEqual(discoveryOffsets, [1, 101, 101]);
       assert.equal(queriedCustomers.length, 0);
       await setup.getByText(/Customer job · Historical/).waitFor();
@@ -327,11 +364,11 @@ test("invoice connection, mirror, publication, and responsive workspaces are ten
       const draft = page.getByRole("form", { name: "Create a project" });
       assert.equal(await draft.getByRole("textbox", { name: "Project name" }).inputValue(), "WO1267.1 — Historical review");
       await draft.getByRole("button", { name: "Cancel", exact: true }).click();
-      await setup.getByText("3 discovered projects and jobs · 2 linked").waitFor();
+      await setup.getByText("5 discovered projects and jobs · 2 linked").waitFor();
       assert.equal((await call("client", "/discovery", { action: "search", realm: "123", term: "Zagimē", page: 1 })).status, 403);
       await page.getByRole("button", { name: "Sync invoices" }).click();
       await page.getByText("4 invoices synced from QuickBooks Online.").waitFor();
-      assert.deepEqual(new Set(queriedCustomers), new Set(["600", "601", "602"]));
+      assert.deepEqual(new Set(queriedCustomers), new Set(["600", "601", "602", "604", "605"]));
       await page.getByRole("article", { name: "Invoice 1024" }).waitFor();
       assert.equal(await page.getByRole("navigation", { name: "Morris workspace sections" }).getByRole("button", { name: "Invoices" }).getAttribute("aria-description"), "3 outstanding");
       await page.evaluate(() => window.scrollTo(0, 0));
@@ -524,16 +561,52 @@ test("invoice connection, mirror, publication, and responsive workspaces are ten
     native[0].customer.id = "600";
     fixtureRows = [{ ...next, TotalAmt: 0, Balance: 0, PrivateNote: "Voided — fixture" }];
     assert.equal((await scheduled()).status, 200);
-    assert.deepEqual((await (await call("owner")).json()).invoices, [], "successful full mirror removes deleted and voided rows");
-    const binding = (await (await call("owner")).json()).setup.binding;
-    const change = await call("owner", "/discovery", { action: "bind", realm: "123", rootId: "900", bindingId: binding });
+    const verifiedEmpty = await (await call("owner")).json();
+    assert.deepEqual(verifiedEmpty.invoices, [], "successful full mirror removes deleted and voided rows");
+    assert.equal(verifiedEmpty.freshness, "current", "a verified empty mirror is distinct from invalidation");
+    // A replacement must clear an actual approved snapshot, even when the
+    // new scope later presents an invoice with the same provider ID.
+    fixtureRows = [unmapped];
+    assert.equal((await scheduled()).status, 200);
+    const previous = await (await call("owner")).json();
+    const invoice = previous.invoices.find((row: { id: string }) => row.id === "4");
+    assert.equal((await call("staff", "/approval", { id: "4", approved: true, revision: invoice.approval.revision, audience: [key("client")] })).status, 200);
+    assert.equal((await (await call("client")).json()).invoices.length, 1);
+    const binding = previous.setup.binding;
+    const startReplacement = () => call("owner", "/discovery", { action: "bind", realm: "123", rootId: "900", bindingId: binding });
+    const cancelled = await startReplacement();
+    assert.equal(cancelled.status, 200);
+    assert.equal((await call("owner", "/discovery", { action: "cancel-discovery", realm: "123", bindingId: binding,
+      discoveryId: (await cancelled.json()).discovery.id })).status, 200);
+    assert.equal((await (await call("client")).json()).invoices.length, 1, "cancelling a replacement preserves the approved snapshot");
+    const change = await startReplacement();
     assert.equal(change.status, 200);
     const discoveryId = (await change.json()).discovery.id;
     assert.equal((await (await call("owner")).json()).setup.root.id, "600");
     assert.equal((await call("client", "/discovery", { action: "discover", realm: "123", bindingId: binding, discoveryId })).status, 403);
     for (let step = 0; step < 2; step++)
       assert.equal((await call("owner", "/discovery", { action: "discover", realm: "123", bindingId: binding, discoveryId })).status, 200);
-    assert.equal((await (await call("owner")).json()).setup.root.id, "900");
+    assert.deepEqual((await mirrorRef.get()).data(), { invalidated: true });
+    for (const role of ["owner", "client"]) {
+      const view = await (await call(role)).json();
+      assert.deepEqual(view.invoices, []);
+      assert.equal(view.freshness, "unavailable");
+      assert.equal(view.syncedAt, undefined);
+      if (role === "owner") {
+        assert.equal(view.setup.root.id, "900");
+        assert.equal(view.readyToSync, true);
+        assert.equal(view.connected, true);
+      }
+    }
+    fixtureRows = [{ ...unmapped, CustomerRef: { value: "900", name: "New customer" } }];
+    upstreamFailure = true;
+    assert.equal((await call("staff", "/sync", {})).status, 503);
+    assert.deepEqual((await mirrorRef.get()).data(), { invalidated: true });
+    assert.equal((await (await call("client")).json()).freshness, "unavailable");
+    upstreamFailure = false;
+    assert.equal((await call("staff", "/sync", {})).status, 200);
+    assert.deepEqual((await mirrorRef.get()).get("approvals"), {});
+    assert.equal((await (await call("owner")).json()).invoices[0].approval.approved, false);
     assert.deepEqual((await (await call("client")).json()).invoices, []);
     assert.equal((await call("staff", "/disconnect", {})).status, 400);
     assert.equal((await call("client", "/disconnect", { confirm: true })).status, 403);
@@ -544,7 +617,25 @@ test("invoice connection, mirror, publication, and responsive workspaces are ten
       assert.ok(audit.some(item => item.actor === "staff" && item.action === action), action);
     }
     assert.equal(disconnected, true);
-    assert.equal((await root.collection("invoiceIntegration").doc("mirror").get()).exists, false);
+    assert.deepEqual((await mirrorRef.get()).data(), { invalidated: true });
+    assert.deepEqual((await connectionRef.get()).data(), { busy: null });
+    assert.equal((await (await call("staff")).json()).connected, false);
+    assert.equal((await (await call("client")).json()).freshness, "unavailable");
+    const reconnect = await call("owner", "/connect", {});
+    const newState = new URL((await reconnect.json()).url).searchParams.get("state");
+    assert.equal((await call("owner", "/callback", { realm: "123", state: newState, code: "synthetic-code" })).status, 200);
+    const reconnected = await (await call("owner")).json();
+    assert.equal(reconnected.connected, true);
+    assert.equal(reconnected.setup.confirmed, false);
+    assert.equal(reconnected.setup.root, undefined);
+    assert.equal(reconnected.freshness, "unavailable");
+    revokeFailure = true;
+    const localDisconnect = await call("staff", "/disconnect", { confirm: true });
+    assert.equal(localDisconnect.status, 200);
+    assert.equal((await localDisconnect.json()).revoked, false);
+    assert.deepEqual((await connectionRef.get()).data(), { busy: null });
+    assert.deepEqual((await mirrorRef.get()).data(), { invalidated: true });
+    assert.deepEqual(restricted.denied, [], "the complete application lifecycle must never attempt a forbidden RPC");
     assert.deepEqual((await timeSentinel.get()).data(), { untouched: true });
   } finally {
     await new Promise<void>(done => server.close(() => done()));
