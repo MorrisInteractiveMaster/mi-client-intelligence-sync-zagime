@@ -615,16 +615,18 @@ test("invoice lifecycle and responsive workspaces use the restricted production 
             await subject.setViewportSize({ width, height });
             await subject.evaluate(() => window.scrollTo(0, 0));
             const geometry = await subject.evaluate(() => {
-              const columns = (selector: string) => Math.max(...[...document.querySelectorAll(selector)].map(node =>
-                getComputedStyle(node).gridTemplateColumns.split(" ").length));
+              const [kpis, charts] = [".mi-finance-kpis", ".mi-finance-grid"].map(selector =>
+                Math.max(...[...document.querySelectorAll(selector)].map(node => getComputedStyle(node).gridTemplateColumns.split(" ").length)));
               const pageWidth = document.documentElement.scrollWidth;
-              return { kpis: columns(".mi-finance-kpis"), charts: columns(".mi-finance-grid"), overflow: pageWidth > innerWidth,
+              return { kpis, charts, overflow: pageWidth > innerWidth,
                 banners: document.querySelectorAll(".mi-invoices .mi-workspace-banner").length,
+                clipped: [...document.querySelectorAll(".mi-finance-amount")].some(node => node.scrollWidth > node.clientWidth),
                 nearRegister: document.querySelector(".mi-invoice-register")!.getBoundingClientRect().top <
                   document.querySelector(".mi-finance-history")!.getBoundingClientRect().top };
             });
             assert.equal(geometry.overflow, false, workspace + " at " + width);
             assert.equal(geometry.banners, 1);
+            assert.equal(geometry.clipped, false, workspace + " amounts at " + width);
             assert.ok(geometry.kpis <= 4 && geometry.charts <= 2 && geometry.nearRegister, JSON.stringify(geometry));
             assert.ok(geometry.kpis <= (width <= 768 ? 2 : 4));
             await subject.screenshot({ path: join(evidence, "v634-" + workspace + "-" + width + "-" + appearance + ".png"), fullPage: true, animations: "disabled" });
@@ -776,7 +778,8 @@ test("invoice lifecycle and responsive workspaces use the restricted production 
     assert.equal(newlyDiscovered.linked, undefined);
     assert.deepEqual(newlyDiscovered.suggestions, ["ambiguous-a", "ambiguous-b"]);
     assert.equal(updated.invoices.find((row: { number: string }) => row.number === "1100").approval.pdfApproved, false);
-    assert.equal((await (await call("client")).json()).invoices.length, 4);
+    assert.equal((await (await call("client")).json()).invoices.length, 3);
+    assert.equal((await (await call("finance")).json()).invoices.length, 4);
     // A verified mover disappears even if the subsequent financial query fails.
     native[0].customer.id = "900";
     customers[1].ParentRef!.value = "900";

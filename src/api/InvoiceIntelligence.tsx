@@ -24,6 +24,15 @@ const amount = (rows: readonly Invoice[], value: (row: Invoice) => number) => ro
 const statusFilter = (status: string) => ({ "invoice-status": status });
 type Filter = (filter: Record<string, string | null>) => void;
 
+function MetricMoney({ value }: { value: string }) {
+  return <>{value.split(" · ").map(formatted => {
+    const parts = formatted.match(/^(-?)([A-Z]{3})\s+(.+)$/);
+    return parts ? <span className="mi-finance-amount" key={formatted}>
+      <small>{parts[2]}</small> <span>{parts[1] + parts[3]}</span>
+    </span> : <span key={formatted}>{formatted}</span>;
+  })}</>;
+}
+
 function InvoiceCount({ value }: { value: number }) {
   const [visible, setVisible] = useState(value);
   const previous = useRef(0);
@@ -146,7 +155,7 @@ export function InvoiceIntelligence({ rows, today, filter, history }: { rows: In
     <div className="mi-finance-kpis">{primary.map(([label, value, tone, key], index) => {
       const Icon = index < 2 ? CircleDollarSign : CalendarClock;
       return <button type="button" key={label} data-tone={tone} onClick={() => filter(key === "all" ? {} : statusFilter(key))}>
-        <span>{label}</span><Icon size={17} aria-hidden="true" /><strong>{value}</strong>
+        <span>{label}</span><Icon size={17} aria-hidden="true" /><strong className="mi-finance-primary-money"><MetricMoney value={value} /></strong>
       </button>;
     })}</div>
     <div className="mi-finance-section-title"><h2>Portfolio balances</h2><span>All invoice dates</span>{selection}</div>
@@ -177,7 +186,7 @@ export function InvoiceIntelligence({ rows, today, filter, history }: { rows: In
         <p>Settled value includes payments, credits and adjustments.</p>
         <div className="mi-finance-support">{support.map(item => <button type="button" key={item.label}
           onClick={() => filter(item.filter as Parameters<Filter>[0])}><span>{item.label}</span>
-          <strong>{typeof item.value === "number" ? <InvoiceCount value={item.value} /> : item.value}</strong></button>)}</div>
+          <strong>{typeof item.value === "number" ? <InvoiceCount value={item.value} /> : <MetricMoney value={item.value} />}</strong></button>)}</div>
       </section>
     </div>
   </section>;

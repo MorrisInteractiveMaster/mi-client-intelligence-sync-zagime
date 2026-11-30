@@ -359,7 +359,7 @@ export function Invoices({ client, tenant, staff, model, bannerActions }: {
         {matches.length > 0 && (cards ? <div className="mi-invoice-card-grid" aria-label="Invoice cards">{registerRows}</div> :
           <div className="mi-invoice-table" tabIndex={0} role="region" aria-label="Scrollable invoice table">
             <table aria-label="Invoice register table">
-              <thead><tr>{["Invoice and project", "Dates and invoice value", "Balance and status", "Document and approval"].map(column =>
+              <thead><tr>{["Invoice and project", "Dates and invoice value", "Balance and status", "Original invoice PDF"].map(column =>
                 <th key={column} scope="col">{column}</th>)}</tr></thead>
               <tbody>{registerRows}</tbody>
             </table>

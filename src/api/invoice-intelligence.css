@@ -13,8 +13,12 @@
 }
 .nordic.secure-shell .mi-finance-kpis button:hover,.nordic.secure-shell .mi-finance-kpis button:focus-visible {
   background:var(--mi-surface); border-color:var(--fin-accent,var(--fin-blue)); transform:translateY(-2px); }
-.mi-finance-kpis button span { color:var(--mi-muted); font-size:13px; line-height:1.35; }
+.mi-finance-kpis button > span { color:var(--mi-muted); font-size:13px; line-height:1.35; }
 .mi-finance-kpis button strong { grid-column:1/-1; overflow-wrap:anywhere; font-size:clamp(22px,2.4cqi,28px); line-height:1.18; letter-spacing:-.024em; font-variant-numeric:tabular-nums; }
+.mi-finance-primary-money { display:grid; gap:3px; }
+.mi-finance-amount { display:flex; align-items:baseline; flex-wrap:wrap; gap:1px .27em; min-width:0; }
+.mi-finance-amount small { color:var(--mi-muted); font-size:.63em; letter-spacing:.035em; }
+.mi-finance-amount span { white-space:nowrap; color:var(--mi-ink); font-variant-numeric:tabular-nums; }
 .mi-finance-count-sr { position:absolute; inline-size:1px; block-size:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
 .mi-finance-kpis button .mi-finance-count { color:inherit; font-size:inherit; }
 .mi-finance-kpis button svg { color:var(--fin-accent,var(--fin-blue)); }
@@ -132,7 +136,7 @@ dialog.mi-invoice-pdf::backdrop { background:rgba(8,15,22,.78); }
 .mi-finance-donut-wrap button b { white-space:nowrap; font-variant-numeric:tabular-nums; }
 .mi-finance-support { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px 8px; margin-top:7px; }
 .nordic.secure-shell .mi-finance-support button { grid-template-columns:1fr; gap:2px; padding:7px; min-width:0; }
-.mi-finance-support button span { color:var(--mi-muted); }
+.mi-finance-support button > span { color:var(--mi-muted); }
 .mi-finance-chart-mode { padding:6px 9px; font-size:13px; }
 .mi-finance-columns { display:grid; grid-template-columns:repeat(12,minmax(0,1fr)); gap:2px; margin-block:8px 0; }
 .nordic.secure-shell .mi-finance-columns button { min-height:0; display:grid; grid-template-columns:1fr; justify-items:center; text-align:center;
