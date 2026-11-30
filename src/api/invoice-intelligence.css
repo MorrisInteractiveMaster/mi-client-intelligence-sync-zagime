@@ -161,6 +161,7 @@ dialog.mi-invoice-pdf::backdrop { background:rgba(8,15,22,.78); }
 }
 .nordic.secure-shell .mi-invoices .mi-finance-preview-link:is(:hover,:focus-visible) { background:#ffffff26; border-color:#d1e3f0; }
 .mi-invoice-preview-controls { align-items:center; }
+.nordic.secure-shell .mi-invoices .mi-invoice-preview-controls select { max-inline-size:min(18rem,100%); }
 .mi-invoice-preview-label { color:#dae6f0; font-size:.81rem; }
 .nordic.secure-shell dialog.mi-finance-access {
   position:fixed; inset:0 0 0 auto; margin:0; border:0; border-inline-start:1px solid var(--mi-line);

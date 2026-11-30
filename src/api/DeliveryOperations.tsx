@@ -14,6 +14,7 @@ import { csvHours } from "./report-csv";
 import { BudgetHealthBoard } from "./BudgetHealthBoard";
 import { OtherContacts } from "./OtherContacts";
 import { PlatformLink } from "./PlatformHome";
+import { staffPath } from "./platform-routes";
 import { SortControls, SortHeader, useSortedRows } from "./SortHeader";
 import { WorkspaceBanner } from "./WorkspaceToolbar";
 
@@ -185,7 +186,8 @@ export function DeliveryPreview({ client, tenant, month, standalone = false, wor
     </select></label>
     <span className="mi-invoice-preview-label">{financeProfile ? "Client profile preview · Morris only" : "All verified customer invoices · Morris only"}</span>
   </div>;
-  const actions = <>{back}{billing ? invoiceControls : controls}{workspaceAction}</>;
+  const invoiceBack = standalone && billing && <PlatformLink className="mi-finance-preview-link" href={periodHref(staffPath("invoices"), month)}>Back to Morris invoices</PlatformLink>;
+  const actions = <>{back}{invoiceBack}{billing ? invoiceControls : controls}{workspaceAction}</>;
   return <section aria-label="Preview as client">
     {!entitled && <WorkspaceBanner title="Client Preview" eyebrow="Morris workspace"
       description="Select an approved client profile to see its published view, or switch to the staff draft." actions={actions} />}

@@ -488,6 +488,18 @@ test("invoice lifecycle and responsive workspaces use the restricted production 
       await ownerPage.keyboard.press("Escape");
       await drawer.waitFor({ state: "hidden" });
       assert.equal(await accessTrigger.evaluate(node => node === document.activeElement), true);
+      await ownerPage.setViewportSize({ width: 390, height: 844 });
+      await ownerPage.emulateMedia({ colorScheme: "dark", reducedMotion: "no-preference" });
+      await accessTrigger.click();
+      await drawer.getByRole("searchbox", { name: "Find a client profile" }).waitFor();
+      assert.match(await drawer.evaluate(node => getComputedStyle(node).transitionDuration), /0.2s/);
+      assert.ok((await drawer.boundingBox())!.width <= 390);
+      await ownerPage.screenshot({ path: join(evidence, "v635-finance-access-drawer-390-dark.png"), animations: "disabled" });
+      await drawer.getByRole("button", { name: "Close finance access" }).click();
+      await drawer.waitFor({ state: "hidden" });
+      await ownerPage.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });
+      await ownerPage.setViewportSize({ width: 1440, height: 1180 });
+      await ownerPage.evaluate(() => window.scrollTo(0, 0));
       const staffFrame = await ownerPage.screenshot({ path: join(evidence, "v635-morris-invoices-1440.png"), animations: "disabled" });
       await ownerPage.getByRole("link", { name: "Preview client invoices" }).click();
       await ownerPage.getByText("17 matching invoices · 17 total").waitFor();
@@ -500,7 +512,7 @@ test("invoice lifecycle and responsive workspaces use the restricted production 
       await chooser.selectOption("");
       await ownerPage.getByText("17 matching invoices · 17 total").waitFor();
       await ownerPage.screenshot({ path: join(evidence, "v635-full-finance-preview-1440.png"), animations: "disabled" });
-      const clientProof = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
+      const clientProof = await browser.newContext({ viewport: { width: 1440, height: 1180 }, reducedMotion: "reduce" });
       await clientProof.addInitScript(() => { Reflect.set(window, "__role", "finance"); });
       const proofPage = await clientProof.newPage();
       await proofPage.goto(origin + "/clients/zagime/invoices");
@@ -508,7 +520,7 @@ test("invoice lifecycle and responsive workspaces use the restricted production 
       assert.equal(await proofPage.getByRole("button", { name: "View invoice" }).count(), 0);
       const clientFrame = await proofPage.screenshot({ path: join(evidence, "v635-client-invoices-1440.png"), animations: "disabled" });
       const comparison = await clientProof.newPage();
-      await comparison.setViewportSize({ width: 2160, height: 705 });
+      await comparison.setViewportSize({ width: 2160, height: 920 });
       await comparison.setContent('<body style="margin:0;background:#0e1f32;display:flex;color:white;font:18px system-ui">' +
         [["Morris invoices", staffFrame], ["Zagimē invoices", clientFrame]].map(([label, data]) =>
           '<section><header style="padding:6px 16px">' + label + '</header><img style="display:block;width:1080px" src="data:image/png;base64,' +
@@ -728,7 +740,7 @@ test("invoice lifecycle and responsive workspaces use the restricted production 
             assert.equal(geometry.clipped, false, workspace + " amounts at " + width);
             assert.ok(geometry.kpis <= 4 && geometry.charts <= 2 && geometry.nearRegister, JSON.stringify(geometry));
             assert.ok(geometry.kpis <= (width <= 768 ? 2 : 4));
-            await subject.screenshot({ path: join(evidence, "v634-" + workspace + "-" + width + "-" + appearance + ".png"), fullPage: true, animations: "disabled" });
+            await subject.screenshot({ path: join(evidence, "v635-" + workspace + "-" + width + "-" + appearance + ".png"), fullPage: true, animations: "disabled" });
           }
         }
       };
