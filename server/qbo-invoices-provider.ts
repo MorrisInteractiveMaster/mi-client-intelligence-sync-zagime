@@ -1,6 +1,7 @@
 import { invoiceFraction } from "../src/projects/invoices";
 import { calendarDate } from "../src/projects/delivery";
 import { QboDiscoveryProvider } from "./qbo-discovery-provider";
+import { QboDiscoveryError } from "./qbo-diagnostics";
 
 export type InvoiceSource = {
   id: string; number: string; customerId: string; customer?: string; note?: string;
@@ -126,7 +127,10 @@ export class QboInvoicesProvider extends QboDiscoveryProvider {
     const response = await this.oauth("tokens/bearer", new URLSearchParams("code" in grant
       ? { grant_type: "authorization_code", code: grant.code, redirect_uri: this.config.redirect }
       : { grant_type: "refresh_token", refresh_token: grant.refresh }));
-    if (!response.ok) throw Error("QBO authorization unavailable");
+    if (!response.ok) {
+      if ("refresh" in grant) throw new QboDiscoveryError("qbo_discovery_token", 503, response.status);
+      throw Error("QBO authorization unavailable");
+    }
     const data = await response.json();
     if (typeof data.access_token !== "string" || typeof data.refresh_token !== "string" ||
         !data.access_token || !data.refresh_token || data.access_token.length > 8192 || data.refresh_token.length > 8192)

@@ -2,6 +2,45 @@
 
 An active, verified Morris employee with access to the tenant connects QuickBooks, confirms the company identity and chooses the customer in **Invoices**. The platform persists the verified company realm, customer root and reviewed links in the existing named Firestore database. QuickBooks Time keeps its independent 06:00 America/Regina job. Invoice automation retains its separate 07:00 America/Regina schedule.
 
+## V6.3 · Resume customer discovery on the existing connection
+
+The November 27 production evidence confirms that OAuth, company confirmation and customer search succeeded. The three binding attempts then returned HTTP 503 after 21–25 seconds. The old code put exact customer verification, company-wide Customer paging, optional native Project discovery and binding persistence in one request. It returned the same 503 for several provider and validation failures. Those request logs do not identify the failing phase. The former 2,500-row ceiling, malformed customer data, upstream errors or throttling, timeouts, and native Projects responses are possible causes. None is established as the incident’s provider-level cause.
+
+V6.3 verifies and saves the selection first. Discovery then checkpoints one page at a time, and exposes measured progress and a retry action. A renamed root or inconsistent pagination restarts verification. An interrupted request can be resumed from the last committed checkpoint, and checkpoints older than 15 minutes restart verification. The old approved scope stays intact until a replacement is fully verified. Invoice sync remains blocked during discovery and cancellation retains the prior binding, if any. No QBO credentials, OAuth replay or customer ID entry are required.
+
+Intuit documents `FullyQualifiedName` as filterable and sortable. Discovery selects candidate paths under the verified root, then requires every candidate’s `ParentRef` chain to reach the exact root ID. A percent sign in a root name requires scanning broader Customer metadata pages with local path and relationship checks. The scan has no 2,500-record inventory ceiling. It stores only verified-scope candidate metadata and a page fingerprint. Invoice retrieval remains bounded to the completed set of IDs. The existing limits of 100 verified customers and 200 projects remain. Search compares case- and accent-folded names on paged Customer results because Intuit does not guarantee accent-insensitive `LIKE`. The picker preserves original names and supports Browse Customers. [Intuit Customer API](https://developer.intuit.com/app/developer/qbo/docs/api/accounting/most-commonly-used/customer) · [Intuit query syntax](https://static.developer.intuit.com/output_html/qbo/docs/learn/explore-the-quickbooks-online-api/data-queries.html)
+
+The following operator command only reads Cloud Logging. Run it after an authorized attempt. It prints allowlisted structured fields and does not print provider bodies or authorization data.
+
+```bash
+qdiagnose_discovery() {
+  local revision="${1:-${Q_REV:-}}"
+  [[ "$revision" =~ ^mi-client-prod-dashboard-[a-z0-9-]+$ ]] || return 1
+  qg logging read "resource.type=\"cloud_run_revision\" AND resource.labels.revision_name=\"$revision\" AND jsonPayload.event=\"qbo_discovery\"" \
+    --project="$Q_PROJECT" --freshness=24h --limit=100 \
+    --format='table(timestamp,jsonPayload.stage,jsonPayload.outcome,jsonPayload.operation,jsonPayload.page,jsonPayload.examined,jsonPayload.durationMs,jsonPayload.providerStatus,jsonPayload.code)'
+}
+# After sourcing the qg helper from preflight:
+# qdiagnose_discovery "$Q_REV"
+```
+
+For the production rollout, run the existing [read-only preflight](#1--read-only-production-preflight) and [approved build](#3--approved-build-and-zero-traffic-verification) with the reviewed merged V6.3 commit. With the successful regional build ID in `Q_BUILD`, run `qcandidate_v63` below. It retains the current environment, runtime identity and three pinned version-one secrets and requires invoice automation to be disabled. The command prepares a zero-traffic candidate only when separately approved.
+
+```bash
+qcandidate_v63() {
+  Q_READY=0
+  local revision=mi-client-prod-dashboard-00032-duq
+  [[ "${Q_PRIOR:-}" == "$revision=100" ]] || return 1
+  jq -e '.spec.template.spec.containers[0].env |
+    all(.[]; .name!="QBO_INVOICES_SCHEDULE_ENABLED" or .value=="false")' "$Q_EVIDENCE/before.json" >/dev/null || return 1
+  qcandidate_image_only "$revision" manual-only
+}
+# After separate owner approval for candidate deployment:
+# if qcandidate_v63; then printf 'Review the V6.3 candidate before approving promotion.\n'; fi
+```
+
+After approved promotion, open **Invoices** at the existing production origin. Keep the connected company and confirmed company identity. Search for Zagime or browse, select the correct result, confirm, then wait for **Customer setup complete**. Retry discovery in place if needed. Use **Sync invoices** once verification is complete, reconcile the first staff-only import, and review client approvals separately. Keep automated invoice scheduling disabled until reconciled. Use the recorded prior traffic for [rollback](#6--rollback).
+
 ## V6.2 · Diagnose connection access and deploy with the existing credentials
 
 V6.1 admitted verified Morris employees to the invoice workspace but required the single `MORRIS_PLATFORM_ADMIN_UID` for connection, discovery, sync and invoice approval. The shared unavailable state concealed whether the caller lacked permission or the integration was disabled. V6.2 authorizes those invoice operations through the existing tenant-scoped Morris staff verifier. The server verifies the Microsoft tenant, provider account, active Entra member status and corporate UPN. The platform administrator UID still controls unrelated administration. Disconnect requires explicit confirmation, and the application records the verified actor for management actions.
@@ -13,9 +52,9 @@ V6.1 admitted verified Morris employees to the invoice workspace but required th
 For the V6.2 image-only release, run [read-only preflight](#1--read-only-production-preflight) and define `qbuild` using the [approved build procedure](#3--approved-build-and-zero-traffic-verification). Verify the reviewed merged SHA, submit the build with the existing build account, and record the successful regional build ID as `Q_BUILD`. Use the following candidate function **in place of** the general `qcandidate` function. It stops if the expected setup differs from the latest service template. Keep the existing version-one secrets and runtime grants. [Cloud Run deployment flags](https://docs.cloud.google.com/sdk/gcloud/reference/run/deploy)
 
 ```bash
-qcandidate_v62() {
+qcandidate_image_only() {
   Q_READY=0
-  local pinned=mi-client-prod-dashboard-00030-gel
+  local pinned="${1:-mi-client-prod-dashboard-00030-gel}"
   local pin_check='(.containers[0].env | map({key:.name,value:.}) | from_entries) as $e |
     $e.QBO_INVOICES_ENABLED.value=="true" and $e.QBO_INVOICES_TENANT.value==$tenant and
     $e.QBO_INVOICES_CLIENT_ID.valueFrom.secretKeyRef=={name:"mi-qbo-invoices-client-id",key:"1"} and
@@ -29,6 +68,10 @@ qcandidate_v62() {
   [[ $(qtraffic "$Q_EVIDENCE/live.json") == "$Q_PRIOR" ]] || return 1
   jq -e --arg tenant "$Q_TENANT" ".spec | $pin_check" "$Q_EVIDENCE/v61.json" >/dev/null || return 1
   jq -e --arg tenant "$Q_TENANT" ".spec.template.spec | $pin_check" "$Q_EVIDENCE/live.json" >/dev/null || return 1
+  if [[ "${2:-}" == manual-only ]]; then
+    jq -e '.spec.template.spec.containers[0].env |
+      all(.[]; .name!="QBO_INVOICES_SCHEDULE_ENABLED" or .value=="false")' "$Q_EVIDENCE/live.json" >/dev/null || return 1
+  fi
   Q_TAG="v62-${REVIEWED_SHA:0:8}-$(date -u +%H%M%S)"
   qg run deploy "$Q_SERVICE" --project="$Q_PROJECT" --region="$Q_REGION" --image="$Q_IMAGE" --no-traffic --tag="$Q_TAG" || return 1
   qg run services describe "$Q_SERVICE" --project="$Q_PROJECT" --region="$Q_REGION" --format=json > "$Q_EVIDENCE/candidate.json" || return 1
@@ -47,7 +90,7 @@ qcandidate_v62() {
   printf 'Reviewed V6.2 candidate %s is at zero traffic.\n' "$Q_REV"
 }
 # Only after separate owner approval for candidate deployment:
-# if qcandidate_v62; then printf 'Review the candidate before authorizing promotion.\n'; fi
+# if qcandidate_image_only; then printf 'Review the candidate before authorizing promotion.\n'; fi
 ```
 
 Compare full revision settings privately before approving [promotion](#4--owner-promotion-connection-reconciliation-and-publication). Verify the canonical signed-in experience as a regular verified employee and as a client. Use the recorded prior traffic for [rollback](#6--rollback). Preserve the two existing worker schedules and keep real OAuth and the first read-only sync owner-controlled. The feature does not require a new Scheduler job, credential version or data migration.
@@ -62,10 +105,10 @@ Compare full revision settings privately before approving [promotion](#4--owner-
 
 ## Provider boundaries and permissions
 
-- Accounting scope `com.intuit.quickbooks.accounting` supports customer search, CompanyInfo, home currency and Invoice reads. Customers have stable numeric IDs and verified ParentRef relationships. Because the documented Customer query does not expose ParentRef as a filter, the bounded hierarchy lookup reads customer metadata in pages and discards unrelated entries. Intuit returns full entity records for SQL-like queries. The app retains only the identity, display name, active state and relationships needed for the chosen scope. Addresses, contacts, notes and balances on Customer objects are neither stored nor returned.
+- Accounting scope `com.intuit.quickbooks.accounting` supports customer search, CompanyInfo, home currency and Invoice reads. Customers have stable numeric IDs and verified ParentRef relationships. The hierarchy query uses the documented FullyQualifiedName filter and verifies ParentRef relationships against the selected root ID. It discards unrelated entries. Intuit returns full entity records for SQL-like queries. The app retains only the identity, display name, active state and relationships needed for the chosen scope. Addresses, contacts, notes and balances on Customer objects are neither stored nor returned.
 - Optional `QBO_INVOICES_NATIVE_PROJECTS=true` adds the restricted `project-management.project` consent scope and reads the minimal native Project graph. It requires Intuit partner access at a qualifying Silver, Gold or Platinum tier and a supported QuickBooks Online Plus, Advanced or Intuit Enterprise Suite subscription. Enable the permission in Intuit before configuring this optional flag, then reconnect. The server verifies returned account and customer relationships and discards unrelated project metadata. The base accounting scope still discovers jobs represented as Customer records. Invoices with native project references that cannot be verified remain unavailable for client approval.
 - Invoice is the only financial transaction entity fetched. Each Invoice query uses one verified CustomerRef and the runtime-confirmed realm. Newly discovered jobs enter that scope after hierarchy verification. A verified move out of scope removes visibility even if subsequent Invoice fetching fails. Project-linked invoices require all referenced projects to be linked, published and within the client's existing access. Root-only invoices require explicit client profile selection. An invoice contributes once to totals even if it appears under several project filters.
-- Bounds protect the source and database. Search reads 20 provider records per page up to 25 pages. Discovery checks up to 2,500 Customer records, 1,000 native Project records when enabled, 100 scoped customers and 200 scoped projects. Invoice capacity is 500 and the complete mirror is capped at 700 KB. A discovery or Invoice paging failure retains the prior complete financial snapshot and marks it stale. A verified removal takes effect independently of the financial snapshot. [Customer reference](https://developer.intuit.com/app/developer/qbo/docs/api/accounting/most-commonly-used/customer) · [Invoice query syntax](https://static.developer.intuit.com/output_html/qbo/docs/learn/explore-the-quickbooks-online-api/data-queries.html) · [Intuit Projects access](https://static.developer.intuit.com/output_html/qbo/docs/learn/premium-apis.html)
+- Bounds protect the source and database. Browse reads 20 provider records per page and name search reads 100 per page. Setup checkpoints Customer pages of 100 and optional native Project pages of 50. Discovery retains the limits of 1,000 native Project records from the provider, 100 scoped customers and 200 scoped projects. Invoice capacity is 500 and the complete mirror is capped at 700 KB. A discovery or Invoice paging failure during sync retains the prior complete financial snapshot and marks it stale. A verified removal takes effect independently of the financial snapshot. [Customer reference](https://developer.intuit.com/app/developer/qbo/docs/api/accounting/most-commonly-used/customer) · [Invoice query syntax](https://static.developer.intuit.com/output_html/qbo/docs/learn/explore-the-quickbooks-online-api/data-queries.html) · [Intuit Projects access](https://static.developer.intuit.com/output_html/qbo/docs/learn/premium-apis.html)
 
 ## Acceptance and legacy migration
 

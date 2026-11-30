@@ -1,4 +1,6 @@
 .mi-invoices { display:grid; gap:16px; min-width:0; container-type:inline-size; }
+.mi-qbo-discovery-status { padding:16px; border:1px solid var(--mi-line); border-radius:12px; background:var(--mi-background); }
+.mi-qbo-discovery-status p { margin:4px 0; }
 @media (prefers-reduced-motion:no-preference) {
   .mi-invoice-summary { animation: invoice-appear .24s ease-out both; }
   @keyframes invoice-appear { from { opacity:0; transform:translateY(4px); } to { opacity:1; transform:translateY(0); } }

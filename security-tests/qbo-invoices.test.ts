@@ -61,6 +61,12 @@ test("invoice connection, mirror, publication, and responsive workspaces are ten
     { Id: "602", DisplayName: "WO1267.1 — Historical review", Job: true, ParentRef: { value: "601" }, Active: false },
     { Id: "900", DisplayName: "Zagimē Synthetic Nation Foundation", Active: true },
   ];
+  const qualified = (row: typeof customers[number], depth = 0): string => {
+    const parent = customers.find(candidate => candidate.Id === row.ParentRef?.value);
+    return parent && depth < 5 ? qualified(parent, depth + 1) + ":" + row.DisplayName : row.DisplayName;
+  };
+  let pauseDiscovery = true;
+  const discoveryOffsets: number[] = [];
   const native = [{ id: "31", name: "WO1268 — Board reporting", status: "OPEN", account: { id: "123" }, customer: { id: "600" } }];
   const queriedCustomers: string[] = [];
   const cfg = {
@@ -91,7 +97,20 @@ test("invoice connection, mirror, publication, and responsive workspaces are ten
       return Response.json({ data: { projectManagementProjects: { pageInfo: { hasNextPage: false }, edges: native.map(node => ({ node })) } } });
     }
     const query = url.searchParams.get("query")!;
-    if (query.includes("from Customer")) return Response.json({ QueryResponse: { Customer: customers } });
+    if (query.includes("from Customer")) {
+      if (!query.includes("orderby FullyQualifiedName")) return Response.json({ QueryResponse: { Customer: customers } });
+      const start = Number(/startposition (\d+)/.exec(query)?.[1]);
+      discoveryOffsets.push(start);
+      if (pauseDiscovery && start === 101) {
+        await new Promise(resolve => setTimeout(resolve, 650));
+        return new Response(null, { status: 429, headers: { "Retry-After": "30" } });
+      }
+      const prefix = /FullyQualifiedName like '(.+):%'/.exec(query)?.[1] + ":";
+      const children = customers.map(row => ({ ...row, FullyQualifiedName: qualified(row) }))
+        .filter(row => row.FullyQualifiedName.startsWith(prefix));
+      const unrelated = Array.from({ length: 100 - children.length }, () => ({ ParentRef: null, FullyQualifiedName: "Unrelated:Invalid" }));
+      return Response.json({ QueryResponse: { startPosition: start, Customer: pauseDiscovery ? [...children, ...unrelated] : start > 1 ? [] : children } });
+    }
     reportQuery?.();
     await queryBarrier;
     const match = /from Invoice where CustomerRef = '(\d+)'/.exec(query);
@@ -219,14 +238,31 @@ test("invoice connection, mirror, publication, and responsive workspaces are ten
       await setup.getByRole("heading", { name: "Synthetic Morris Company" }).waitFor();
       assert.equal(await page.getByRole("button", { name: "Sync invoices" }).isDisabled(), true);
       await setup.getByRole("button", { name: "Confirm company" }).click();
-      await setup.getByRole("searchbox", { name: "Search for a customer" }).fill("Zagimē Synthetic");
+      await setup.getByRole("button", { name: "Browse Customers" }).click();
+      await setup.getByRole("button", { name: /Zagimē Synthetic Nation Foundation/ }).waitFor();
+      await setup.getByRole("searchbox", { name: "Search for a customer" }).fill("ZAGIME Synthetic");
       await setup.getByRole("button", { name: "Search", exact: true }).click();
       await setup.getByRole("button", { name: /Zagimē Synthetic Nation Foundation/ }).waitFor();
       await page.screenshot({ path: join(evidence, "qbo-customer-discovery-1440.png"), fullPage: true, animations: "disabled" });
       await setup.getByRole("button", { name: /Zagimē Synthetic Nation Active/ }).click();
       page.once("dialog", dialog => dialog.accept());
       await setup.getByRole("button", { name: "Confirm customer binding" }).click();
+      await setup.getByText(/1 customer page checked · 100 customer records examined/).waitFor();
+      assert.equal(await page.getByRole("button", { name: "Sync invoices" }).isDisabled(), true);
+      await page.screenshot({ path: join(evidence, "qbo-discovery-progress-1440.png") });
+      await setup.getByRole("button", { name: "Retry discovery" }).waitFor();
+      await setup.getByText(/QuickBooks is limiting requests/).waitFor();
+      await page.screenshot({ path: join(evidence, "qbo-discovery-rate-limit-1440.png") });
+      const checkpoint = (await (await call("staff")).json()).setup.discovery;
+      assert.deepEqual([checkpoint.pages, checkpoint.examined], [1, 100]);
+      assert.equal((await call("staff", "/sync", {})).status, 409);
+      assert.equal((await (await call("client")).json()).setup, undefined);
+      await page.reload();
+      await setup.getByRole("button", { name: "Retry discovery" }).waitFor();
+      pauseDiscovery = false;
+      await setup.getByRole("button", { name: "Retry discovery" }).click();
       await setup.getByText("3 discovered projects and jobs · 0 linked").waitFor();
+      assert.deepEqual(discoveryOffsets, [1, 101, 101]);
       assert.equal(queriedCustomers.length, 0);
       await setup.getByText(/Customer job · Historical/).waitFor();
       for (const [name, project] of [["WO1267 — Regular consulting", p2], ["WO1268 — Board reporting", p1]]) {
@@ -443,7 +479,13 @@ test("invoice connection, mirror, publication, and responsive workspaces are ten
     assert.equal((await scheduled()).status, 200);
     assert.deepEqual((await (await call("owner")).json()).invoices, [], "successful full mirror removes deleted and voided rows");
     const binding = (await (await call("owner")).json()).setup.binding;
-    assert.equal((await call("owner", "/discovery", { action: "bind", realm: "123", rootId: "900", bindingId: binding })).status, 200);
+    const change = await call("owner", "/discovery", { action: "bind", realm: "123", rootId: "900", bindingId: binding });
+    assert.equal(change.status, 200);
+    const discoveryId = (await change.json()).discovery.id;
+    assert.equal((await (await call("owner")).json()).setup.root.id, "600");
+    assert.equal((await call("client", "/discovery", { action: "discover", realm: "123", bindingId: binding, discoveryId })).status, 403);
+    for (let step = 0; step < 2; step++)
+      assert.equal((await call("owner", "/discovery", { action: "discover", realm: "123", bindingId: binding, discoveryId })).status, 200);
     assert.equal((await (await call("owner")).json()).setup.root.id, "900");
     assert.deepEqual((await (await call("client")).json()).invoices, []);
     assert.equal((await call("staff", "/disconnect", {})).status, 400);

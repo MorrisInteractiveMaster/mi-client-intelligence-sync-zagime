@@ -8,6 +8,7 @@ import { requestIdentity } from "./request-identity";
 import { serveFrontend } from "./static-frontend";
 import { projectRequest } from "./project-http";
 import { QboInvoices } from "./qbo-invoices";
+import { QboDiscoveryError } from "./qbo-diagnostics";
 import { invoiceRequest } from "./qbo-invoices-http";
 import { invoiceSchedulePath } from "./qbo-invoice-scheduler";
 import type { ProjectBackend } from "./project-workspace";
@@ -311,6 +312,7 @@ export function apiServer(
       return send(res, 405, { error: "method_not_allowed" });
     } catch (e) {
       if (res.destroyed) return;
+      if (e instanceof QboDiscoveryError) return send(res, e.status, { error: e.code });
       const msg = e instanceof Error ? e.message : "";
       const [status, error] =
         msg === "Source month too large"
