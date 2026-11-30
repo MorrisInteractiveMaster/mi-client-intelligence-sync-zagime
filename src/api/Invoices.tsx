@@ -261,6 +261,7 @@ export function Invoices({ client, tenant, staff, model, bannerActions }: {
               {invoice.projects.length ? <div className="mi-invoice-project-links">{invoice.projects.map(item =>
                 <button type="button" className="exec-text-button" key={item.id} onClick={() => setFilter({ "invoice-project": item.id })}>{item.name}</button>)}</div> :
                 <p>{invoiceClasses[category(invoice)]}</p>}
+              {invoice.projects.length > 0 && category(invoice) === "verification" && <small>{invoiceClasses.verification}</small>}
               {invoice.projects.length > 1 && <small>Shared invoice · amount not assigned across projects</small>}
               {staff && invoice.customer && <small>{invoice.customer}</small>}
               {staff && Boolean(invoice.sourceProjects?.length) && <small>QuickBooks: {invoice.sourceProjects!.map(item => item.name).join(" · ")}</small>}</div></div>;
@@ -277,7 +278,7 @@ export function Invoices({ client, tenant, staff, model, bannerActions }: {
               setReviews(old => ({ ...old, [invoice.id]: { proof, revision: invoice.approval?.revision } })) : undefined} />
             {staff && invoice.approval && <div className="mi-invoice-approval">
               {invoice.note && <details><summary>Private memo</summary><p>{invoice.note}</p></details>}
-              {invoice.unverifiedProjects ? <small>QuickBooks ownership verification required</small> :
+              {invoice.unverifiedProjects ? <small>QuickBooks project reference needs verification</small> :
                 invoice.missingProjectLink ? <small>Internal project mapping required</small> : null}
               {invoice.approval.pdfApproved ? <button className="secure-secondary" type="button" disabled={busy}
                 onClick={() => void manage("approval", { id: invoice.id, revision: invoice.approval!.revision, approved: false })}>Withdraw PDF access</button> :
