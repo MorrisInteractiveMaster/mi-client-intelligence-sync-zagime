@@ -1,3 +1,4 @@
+import type { QboCustomer } from "../src/projects/qbo-discovery";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { customerHierarchy, customerQueryTerm, QboDiscoveryProvider } from "./qbo-discovery-provider";
@@ -19,23 +20,120 @@ test("discovery configuration needs neither a realm nor customer IDs and refuses
   await assert.rejects(client.invoices("token"), /scope unavailable/);
   assert.throws(() => qboConfig({ ...env, QBO_INVOICES_CUSTOMER_IDS: "1" }, "production"));
 });
-test("accent-insensitive partial search preserves names and treats punctuation literally", async () => {
-  assert.equal(customerQueryTerm("ZAGIMĒ O'Brien 50%"), "zagime o'brien 50%");
-  const who = "Zagimē O'Brien";
-  const provider = new QboDiscoveryProvider(cfg, async input => {
-    const url = new URL(String(input));
-    assert.match(url.searchParams.get("query")!, /Active in \(true,false\).*startposition 101/);
-    assert.doesNotMatch(url.searchParams.get("query")!, /like/i);
-    return Response.json({ QueryResponse: { Customer: [
-      { Id: "1", DisplayName: who, Active: true, Notes: "private", Balance: 12345 },
-      { Id: "2", DisplayName: who + " Foundation" },
-      { Id: "3", DisplayName: who + " Project", Job: true, ParentRef: { value: "2" } },
-      { Id: "4", DisplayName: "Other" },
-    ] } });
-  });
-  const result = await provider.search("token", "123", "ZAGIME O'BR", 2);
-  assert.deepEqual(result.matches, [{ id: "1", name: who, active: true }, { id: "2", name: who + " Foundation", active: true }]);
+type SearchCustomer = { Id: string; DisplayName: string; Active?: boolean; Job?: boolean; ParentRef?: { value: string } };
+
+const largeInventory: SearchCustomer[] = Array.from({ length: 10_040 }, (_, i) => ({
+  Id: String(40000 + i), DisplayName: "Morris test account " + i.toString().padStart(5, "0"),
+}));
+largeInventory[0].DisplayName = "Aardvark Consulting";
+largeInventory[5000].DisplayName = "Morris Central O'Brien 50%";
+largeInventory[5010].DisplayName = "Morris Central O'Brien 500";
+for (let i = 20; i < 40; i++) Object.assign(largeInventory[i], {
+  Job: true, ParentRef: { value: largeInventory[i === 20 ? 0 : i - 1].Id },
 });
+largeInventory[10036] = { Id: "92001", DisplayName: "Zagimē Anishinabēk Nation — branch", Job: true, ParentRef: { value: "92002" } };
+largeInventory[10039] = { Id: "92002", DisplayName: "Zagimē Anishinabēk Nation", Active: false };
+
+function searchFixture({ filtered = true, fail }: { filtered?: boolean | "unsupported"; fail?: (offset: number) => Response | undefined } = {}) {
+  const queries: string[] = [];
+  const provider = new QboDiscoveryProvider(cfg, async input => {
+    const query = new URL(String(input)).searchParams.get("query")!;
+    queries.push(query);
+    assert.match(query, /from Customer where Active in \(true,false\)/);
+    if (/^select count\(\*\)/.test(query)) return Response.json({ QueryResponse: { totalCount: largeInventory.length } });
+    const start = Number(/startposition (\d+)/.exec(query)![1]);
+    const size = Number(/maxresults (\d+)/.exec(query)![1]);
+    const pattern = /DisplayName like '(.*?)' orderby/.exec(query)?.[1];
+    if (pattern && filtered === "unsupported") return new Response(null, { status: 400 });
+    const failure = !pattern && fail?.(start);
+    if (failure) return failure;
+    const matcher = pattern && new RegExp("^" + pattern.replace(/\\(['\\])/g, "$1").replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replaceAll("%", ".*") + "$", "iu");
+    const inventory = !matcher ? largeInventory : filtered ? largeInventory.filter(row => matcher.test(row.DisplayName)) : [];
+    return Response.json({ QueryResponse: { Customer: inventory.slice(start - 1, start - 1 + size), startPosition: start } });
+  });
+  return { provider, queries };
+}
+
+async function completeSearch(provider: QboDiscoveryProvider, term: string, exhaustive = false) {
+  const matches = new Map<string, QboCustomer>();
+  let page = await provider.search("token", "123", term, undefined, exhaustive);
+  for (let calls = 1; ; calls++) {
+    for (const row of page.matches) matches.set(row.id, row);
+    if (!page.next) return { matches: [...matches.values()], calls, page };
+    assert.ok(calls < 20, "search failed to terminate");
+    page = await provider.search("token", "123", term, page.next, exhaustive);
+  }
+}
+
+test("targeted searches find records across 10,040 customer identities and preserve exact names", async () => {
+  const { provider, queries } = searchFixture();
+  assert.equal(customerQueryTerm("ZAGIMĒ O'Brien 50%"), "zagime o'brien 50%");
+  for (const term of ["Zagime", "Zagimē", "Anishinabek", "Anishinabēk", "Nation"]) {
+    const result = await completeSearch(provider, term);
+    assert.deepEqual(result.matches, [{ id: "92002", name: "Zagimē Anishinabēk Nation", active: false }]);
+    assert.ok(result.calls <= 2);
+  }
+  for (const [term, id] of [["aarDVark", "40000"], ["O'Brien 50%", "45000"], ["Anishinabēk", "92002"]]) {
+    const result = await completeSearch(provider, term);
+    assert.deepEqual(result.matches.map(row => row.id), [id]);
+  }
+  assert.ok(queries.every(query => query.includes("DisplayName like")));
+  assert.ok(queries.some(query => query.includes("O\\'Brien")));
+});
+
+test("fallback reaches every part of the inventory and reuses only a verified minimal identity index", async () => {
+  const { provider, queries } = searchFixture({ filtered: false });
+  const result = await completeSearch(provider, "Zagime");
+  assert.deepEqual(result.matches.map(row => row.id), ["92002"]);
+  assert.equal(result.page.examined, 10040);
+  assert.equal(result.page.total, 10040);
+  assert.equal(queries.filter(query => query.startsWith("select count")).length, 2);
+  const fallback = queries.filter(query => query.endsWith("maxresults 1000"));
+  assert.equal(fallback.length, 11);
+  assert.ok(fallback.at(-1)?.includes("startposition 10001"));
+  const before = queries.length;
+  for (const [term, id] of [["Aardvark", "40000"], ["O'Brien 50%", "45000"], ["Nation", "92002"]]) {
+    assert.deepEqual((await completeSearch(provider, term)).matches.map(row => row.id), [id]);
+  }
+  assert.ok(queries.slice(before).every(query => query.includes("DisplayName like")));
+});
+
+test("an unsupported name filter still completes the search, including the genuine no-match state", async () => {
+  const { provider } = searchFixture({ filtered: "unsupported" });
+  const found = await completeSearch(provider, "Anishinabek");
+  assert.deepEqual(found.matches.map(row => row.id), ["92002"]);
+  assert.equal(found.page.examined, largeInventory.length);
+  const empty = await completeSearch(provider, "Unknown customer");
+  assert.deepEqual(empty.matches, []);
+  assert.equal(empty.page.examined, largeInventory.length);
+  assert.ok(empty.calls <= 2);
+});
+
+test("browse advances through a page containing only nested jobs and detects the exact final page", async () => {
+  const { provider } = searchFixture();
+  assert.deepEqual(await provider.browse("token", "123", 2), { matches: [], more: true });
+  const final = await provider.browse("token", "123", 502);
+  assert.equal(final.more, false);
+  assert.equal(final.matches.at(-1)?.name, "Zagimē Anishinabēk Nation");
+});
+
+test("search retries a rate limited checkpoint across instances and rejects incomplete inventory", async () => {
+  const limited = searchFixture({ fail: start => start === 1001 ? new Response(null, { status: 429, headers: { "Retry-After": "30" } }) : undefined });
+  const first = await limited.provider.search("token", "123", "Zagime", undefined, true);
+  assert.equal(first.examined, 1000);
+  assert.deepEqual(first.matches, []);
+  assert.ok(first.next);
+  await assert.rejects(limited.provider.search("token", "123", "Zagime", first.next, true), { code: "qbo_discovery_rate_limited" });
+  const restarted = searchFixture();
+  let step = await restarted.provider.search("token", "123", "Zagime", first.next, true);
+  assert.equal(step.examined, 2000);
+  while (step.next) step = await restarted.provider.search("token", "123", "Zagime", step.next, true);
+  assert.deepEqual(step.matches.map(row => row.id), ["92002"]);
+  assert.match(restarted.queries[0], /startposition 1001/);
+  const broken = searchFixture({ fail: start => start === 1001 ? Response.json({ QueryResponse: {} }) : undefined });
+  await assert.rejects(broken.provider.search("token", "123", "Zagime", first.next, true), { code: "qbo_customer_search_changed" });
+});
+
 test("hierarchy traverses by stable IDs and excludes reparented branches", () => {
   assert.deepEqual(customerHierarchy([root, moved, historical, { ...moved, id: "5", parentId: "2" }], "1").map(r => r.id), ["1", "2", "5"]);
   assert.throws(() => customerHierarchy([{ ...root, parentId: "9" }], "1"), /root customer changed/);

@@ -1,6 +1,6 @@
-import { Building2, Check, ChevronRight, FolderKanban, Link2, Search } from "lucide-react";
+import { Building2, Check, FolderKanban, Link2, Search } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { qboDiscoveryMessages, type QboCustomer, type QboDiscoveryProgress, type QboProjectRow, type QboSetup } from "../projects/qbo-discovery";
+import { qboDiscoveryMessages, type QboCustomer, type QboCustomerSearchPage, type QboDiscoveryProgress, type QboProjectRow, type QboSetup } from "../projects/qbo-discovery";
 import { PlatformLink } from "./PlatformHome";
 import { periodHref } from "./portal-location";
 import { ApiError, type SecuredApiClient } from "./client";
@@ -13,11 +13,33 @@ function setupError(problem: unknown) {
   return "QuickBooks setup could not be updated. Retry the operation.";
 }
 
+
+type SearchRun = {
+  term: string; exhaustive: boolean; matches: QboCustomer[]; last?: QboCustomerSearchPage; restart?: boolean;
+};
+type BrowsePage = { page: number; matches: QboCustomer[]; more: boolean };
+
+function customerSearchError(problem: unknown) {
+  if (problem instanceof ApiError) {
+    if (problem.status === 429) return "QuickBooks is limiting requests. Wait a moment, then retry.";
+    if (problem.code === "qbo_discovery_timeout") return "QuickBooks took too long to respond. Retry from the last checked page.";
+    if (problem.code === "qbo_customer_search_changed" || problem.code === "qbo_customer_search_expired") return setupError(problem);
+    if (problem.code === "qbo_discovery_pagination") return "QuickBooks returned an inconsistent page. Start the search again.";
+    if (problem.status === 409) return "Another QuickBooks request is finishing. Wait a moment, then retry.";
+  }
+  return "QuickBooks could not complete this request. Retry from the last checked page.";
+}
+
 export function QboCustomerSetup({ client, tenant, setup, reload, month, onDiscovering }: {
   client: SecuredApiClient; tenant: string; setup: QboSetup; reload: () => void; month: string; onDiscovering: (active: boolean) => void;
 }) {
   const [term, setTerm] = useState("");
-  const [search, setSearch] = useState<{ value?: string; page: number; matches: QboCustomer[]; more: boolean }>();
+  const [search, setSearch] = useState<SearchRun>();
+  const [browse, setBrowse] = useState<BrowsePage>();
+  const [browseTarget, setBrowseTarget] = useState<number>();
+  const [searching, setSearching] = useState(false);
+  const [searchError, setSearchError] = useState("");
+  const searchRequest = useRef<AbortController>(undefined);
   const [progress, setProgress] = useState<QboDiscoveryProgress>();
   const [verifying, setVerifying] = useState(false);
   const operation = useRef<AbortController>(undefined);
@@ -32,8 +54,9 @@ export function QboCustomerSetup({ client, tenant, setup, reload, month, onDisco
   const [status, setStatus] = useState("");
   useEffect(() => () => { operation.current?.abort(); onDiscovering(false); }, [onDiscovering]);
   useEffect(() => {
-    setSearch(undefined); setCustomer(undefined); setChanging(false); setSelected(undefined); setTarget("");
+    clearPicker(); setChanging(false); setSelected(undefined); setTarget("");
   }, [setup.company.realm, setup.binding]);
+  useEffect(() => () => searchRequest.current?.abort(), []);
   async function request<T>(action: string, fields: Record<string, unknown> = {}, signal?: AbortSignal) {
     return client.call<T>(tenant, "invoices/discovery", {
       method: "POST", signal, body: { action, realm: setup.company.realm, bindingId: setup.binding ?? null, ...fields },
@@ -49,20 +72,61 @@ export function QboCustomerSetup({ client, tenant, setup, reload, month, onDisco
       reload();
     } finally { setBusy(false); }
   }
-  async function find(value: string | undefined, page: number, direction = 1) {
-    setBusy(true); setError(""); setCustomer(undefined);
+  function clearPicker() {
+    searchRequest.current?.abort();
+    searchRequest.current = undefined;
+    setSearch(undefined); setBrowse(undefined); setBrowseTarget(undefined);
+    setCustomer(undefined); setSearching(false); setSearchError("");
+  }
+  async function find(initial: SearchRun) {
+    if (searchRequest.current) return;
+    const controller = new AbortController();
+    searchRequest.current = controller;
+    setSearching(true); setSearchError(""); setError(""); setStatus("");
+    setBrowse(undefined); setBrowseTarget(undefined); setCustomer(undefined); setSearch(initial);
+    let run = initial;
+    const matches = new Map(initial.matches.map(match => [match.id, match]));
     try {
-      for (let attempt = 0; ; attempt++) {
-        const data = await request<{ matches: QboCustomer[]; more: boolean }>(
-          value === undefined ? "browse" : "search", { ...(value !== undefined && { term: value }), page });
-        if (value === undefined || data.matches.length || (direction > 0 ? !data.more : page === 1) || attempt === 4) {
-          setSearch({ value, page, ...data }); break;
-        }
-        page += direction;
-      }
+      do {
+        const result = await request<QboCustomerSearchPage>("search", {
+          term: run.term, exhaustive: run.exhaustive, ...(run.last?.cursor && { searchCursor: run.last.cursor }),
+        }, controller.signal);
+        if (controller.signal.aborted) break;
+        for (const match of result.matches) matches.set(match.id, match);
+        run = { ...run, matches: [...matches.values()], last: result };
+        setSearch(run);
+      } while (run.last?.cursor);
     } catch (problem) {
-      setError(setupError(problem));
-    } finally { setBusy(false); }
+      if (!controller.signal.aborted) {
+        const restart = problem instanceof ApiError &&
+          ["qbo_customer_search_changed", "qbo_customer_search_expired", "qbo_discovery_pagination"].includes(problem.code);
+        setSearch({ ...run, restart });
+        setSearchError(customerSearchError(problem));
+      }
+    } finally {
+      if (searchRequest.current === controller) {
+        searchRequest.current = undefined;
+        setSearching(false);
+      }
+    }
+  }
+  async function browsePage(page: number) {
+    if (searchRequest.current) return;
+    const controller = new AbortController();
+    searchRequest.current = controller;
+    setSearch(undefined); setBrowseTarget(page); setCustomer(undefined);
+    setSearching(true); setSearchError(""); setError(""); setStatus("");
+    try {
+      const result = await request<Omit<BrowsePage, "page">>("browse", { page }, controller.signal);
+      if (!controller.signal.aborted) setBrowse({ page, ...result });
+    } catch (problem) {
+      if (!controller.signal.aborted) setSearchError(customerSearchError(problem));
+    } finally {
+      if (searchRequest.current === controller) {
+        searchRequest.current = undefined;
+        setSearching(false);
+      }
+    }
   }
   async function discover(selection: { rootId: string } | { discovery: QboDiscoveryProgress }) {
     if (operation.current) return;
@@ -97,6 +161,9 @@ export function QboCustomerSetup({ client, tenant, setup, reload, month, onDisco
       if (!controller.signal.aborted) { setProgress(undefined); setVerifying(false); setBusy(false); onDiscovering(false); }
     }
   }
+  const searchComplete = search?.last?.cursor === null && !searchError;
+  const matches = search?.matches ?? browse?.matches ?? [];
+  const pickerReady = !searching && !searchError && (searchComplete || !!browse);
   const activeDiscovery = progress ?? setup.discovery;
   const visible = setup.projects.filter(project => project.name.toLocaleLowerCase().includes(projectFilter.trim().toLocaleLowerCase()));
   const targets = setup.choices.filter(item => (item.name + " " + (item.workOrder ?? "")).toLocaleLowerCase().includes(targetFilter.trim().toLocaleLowerCase()));
@@ -111,7 +178,7 @@ export function QboCustomerSetup({ client, tenant, setup, reload, month, onDisco
     {!setup.confirmed && <p>Check that this is the correct QuickBooks company before selecting a customer.</p>}
     {setup.confirmed && setup.root && !changing && !activeDiscovery && <div className="mi-qbo-binding">
       <div><b>Bound customer</b><h3>{setup.root.name}</h3><p>{setup.projects.length} discovered projects and jobs · {setup.projects.filter(row => row.linked).length} linked</p></div>
-      <button type="button" className="secure-secondary" onClick={() => { setChanging(true); setSearch(undefined); setCustomer(undefined); }}>Change customer</button>
+      <button type="button" className="secure-secondary" onClick={() => { clearPicker(); setChanging(true); }}>Change customer</button>
     </div>}
     {verifying && <p className="mi-qbo-discovery-status" role="status">Verifying selected customer…</p>}
     {activeDiscovery && <div className="mi-qbo-discovery-status">
@@ -127,25 +194,49 @@ export function QboCustomerSetup({ client, tenant, setup, reload, month, onDisco
       </div>}
     </div>}
     {setup.confirmed && (!setup.root || changing) && !activeDiscovery && <div className="mi-qbo-picker">
-      <form onSubmit={event => { event.preventDefault(); void find(term.trim(), 1); }}>
+      <form onSubmit={event => { event.preventDefault(); void find({ term: term.trim(), exhaustive: false, matches: [] }); }}>
         <label>Search for a customer<input type="search" placeholder="Enter the customer’s name" value={term}
-          minLength={2} maxLength={100} onChange={event => setTerm(event.target.value)} required /></label>
-        <button type="submit" disabled={busy || term.trim().length < 2}><Search size={16} aria-hidden="true" /> Search</button>
-        <button type="button" className="secure-secondary" disabled={busy} onClick={() => void find(undefined, 1)}>Browse Customers</button>
-        {changing && <button type="button" className="secure-secondary" disabled={busy} onClick={() => setChanging(false)}>Cancel</button>}
+          minLength={2} maxLength={100} onChange={event => { clearPicker(); setTerm(event.target.value); }} required /></label>
+        <button type="submit" disabled={busy || searching || term.trim().length < 2}><Search size={16} aria-hidden="true" /> Search</button>
+        <button type="button" className="secure-secondary" disabled={busy || searching} onClick={() => { setBrowse(undefined); void browsePage(1); }}>Browse Customers</button>
+        {changing && <button type="button" className="secure-secondary" disabled={busy} onClick={() => { clearPicker(); setChanging(false); }}>Cancel customer change</button>}
       </form>
-      {search && <div>
-        <p role="status">{search.matches.length ? search.matches.length + " top-level customers on this page" :
-          search.more ? "No matches in the records checked. Continue searching for more results." : "No matching top-level customers on this page"}</p>
-        <div className="mi-qbo-choice-list">
-          {search.matches.map(match => <button type="button" key={match.id} className="secure-secondary" aria-pressed={customer?.id === match.id}
-            disabled={busy} onClick={() => setCustomer(match)}>
-            <span>{match.name}</span><small>{match.active ? "Active" : "Inactive"} · Ref. ending {match.id.slice(-6)}</small><ChevronRight size={16} aria-hidden="true" /></button>)}
+      {(search || browseTarget !== undefined) && <div className="mi-qbo-picker-results">
+        {search ? <p role="status">
+          {searching ? search.last?.phase === "inventory" ?
+            "Checking company inventory: " + search.last.examined.toLocaleString() + " of " + search.last.total?.toLocaleString() + " records checked." :
+            search.last?.phase === "name" ? "Checking alternate spellings and remaining customer records…" : "Searching QuickBooks customer names…" :
+            searchComplete ? matches.length ? (search.last?.phase === "inventory" ? "Search complete" : "Name search complete") + " · " + matches.length.toLocaleString() + " matching customers" : "Search complete. No matching customers." :
+              searchError ? "Search incomplete." : "Search paused."}
+        </p> : <p role="status">{searching ? "Loading customer directory…" :
+          browse ? "Browse customers · Page " + browse.page + " · " +
+            (browse.matches.length ? browse.matches.length + " top-level customers" : "No top-level customers on this page") + (!browse.more ? " · Last page" : "") : null}</p>}
+        {searchError && <p role="alert">{searchError}</p>}
+        {matches.length > 0 && <label>{search ? "Matching QuickBooks customers" : "QuickBooks customer directory"}
+          <select disabled={busy || !pickerReady} value={customer?.id ?? ""}
+            onChange={event => setCustomer(matches.find(match => match.id === event.target.value))}>
+            <option value="">Select a customer</option>
+            {matches.map(match => <option value={match.id} key={match.id}>
+              {match.name} · {match.active ? "Active" : "Inactive"} · Ref. ending {match.id.slice(-3)}
+            </option>)}
+          </select>
+        </label>}
+        <div className="secure-actions">
+          {searching && <button type="button" className="secure-secondary" onClick={() => {
+            searchRequest.current?.abort(); searchRequest.current = undefined; setSearching(false);
+          }}>{search ? "Pause search" : "Cancel browsing"}</button>}
+          {!searching && search && !searchComplete && <button type="button" onClick={() => void find(search.restart ?
+            { term: search.term, exhaustive: search.exhaustive, matches: [] } : search)}>
+            {search.restart ? "Start search again" : searchError ? "Retry search" : "Resume search"}
+          </button>}
+          {searchComplete && search && !search.exhaustive && matches.length > 0 && search.last?.phase !== "inventory" &&
+            <button type="button" className="secure-secondary" onClick={() => void find({ term: search.term, exhaustive: true, matches: [] })}>Search entire customer inventory</button>}
+          {!search && browseTarget !== undefined && !searching && (searchError || browse?.page !== browseTarget) &&
+            <button type="button" onClick={() => void browsePage(browseTarget)}>Retry browsing</button>}
         </div>
-        {(search.more || search.page > 1) && <div className="mi-invoice-pagination">
-          <button type="button" className="secure-secondary" disabled={busy || search.page === 1} onClick={() => void find(search.value, search.page - 1, -1)}>Previous customer results</button>
-          <span>Page {search.page}</span>
-          <button type="button" className="secure-secondary" disabled={busy || !search.more} onClick={() => void find(search.value, search.page + 1)}>Next customer results</button>
+        {browse && (browse.more || browse.page > 1) && <div className="mi-invoice-pagination">
+          <button type="button" className="secure-secondary" disabled={busy || searching || browse.page === 1} onClick={() => void browsePage(browse.page - 1)}>Previous customer results</button>
+          <button type="button" className="secure-secondary" disabled={busy || searching || !browse.more} onClick={() => void browsePage(browse.page + 1)}>Next customer results</button>
         </div>}
       </div>}
       {customer && <div className="mi-qbo-binding">

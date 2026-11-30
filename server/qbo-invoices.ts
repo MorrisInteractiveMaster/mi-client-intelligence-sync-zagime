@@ -7,7 +7,7 @@ import type { ProjectStore } from "./project-workspace";
 import { assertProductionTenant, assertProjectDatabase } from "./database-target";
 import { key } from "./firestore-store";
 import type { QboCompany, QboCustomer, QboDiscoveryProgress, QboProjectChoice, QboSetup, QboSourceProject } from "../src/projects/qbo-discovery";
-import { customerQueryTerm, verifiedDescendants } from "./qbo-discovery-provider";
+import { type CustomerSearchState, customerQueryTerm, verifiedDescendants } from "./qbo-discovery-provider";
 import { QboDiscoveryError, qboDiagnostic } from "./qbo-diagnostics";
 import { numericQboId, type InvoiceSource, type QboInvoicesProvider } from "./qbo-invoices-provider";
 
@@ -309,7 +309,7 @@ export class QboInvoices {
   }
 
   async discovery(tenant: string, who: VerifiedIdentity, input: Record<string, unknown>) {
-    const { action, realm, rootId, term, page, bindingId, source, projectId, discoveryId } = input;
+    const { action, realm, rootId, term, page, bindingId, source, projectId, discoveryId, searchCursor, exhaustive } = input;
     const lease = await this.claim(tx => this.operator(tx, tenant, who));
     try {
       const setup = lease.setup;
@@ -321,12 +321,28 @@ export class QboInvoices {
         return { ok: true };
       });
       if (!setup.confirmed) throw Error("Forbidden");
-      if (action === "search" || action === "browse") {
-        if (action === "search") customerQueryTerm(term);
+      if (action === "browse") {
         if (typeof page !== "number" || !Number.isSafeInteger(page) || page < 1 || page > 1_000_000) throw Error("Invalid customer page");
-        const results = await this.provider!.search(await this.rotate(lease), company.realm, action === "search" ? term as string : undefined, page);
+        const result = await this.provider!.browse(await this.rotate(lease), company.realm, page);
         await this.guarded(lease, async tx => { this.audit(tx, lease.root, who.subject, "qbo-customer-searched", tenant); });
-        return results;
+        return result;
+      }
+      if (action === "search") {
+        customerQueryTerm(term);
+        const name = (term as string).trim().normalize("NFC");
+        const cursorScope = "qbo-customer-search:" + digest(JSON.stringify([lease.scope, who.subject, name, exhaustive === true]));
+        let state: CustomerSearchState | undefined;
+        if (searchCursor !== undefined) {
+          try {
+            if (typeof searchCursor !== "string" || searchCursor.length > 2048) throw Error();
+            const cursor = JSON.parse(this.unseal(searchCursor, cursorScope));
+            if (cursor.expires <= this.now()) throw Error();
+            state = cursor.state;
+          } catch { throw new QboDiscoveryError("qbo_customer_search_expired", 409); }
+        }
+        const { next, ...result } = await this.provider!.search(await this.rotate(lease), company.realm, name, state, exhaustive === true);
+        if (!state) await this.guarded(lease, async tx => { this.audit(tx, lease.root, who.subject, "qbo-customer-searched", tenant); });
+        return { ...result, cursor: next ? this.seal(JSON.stringify({ state: next, expires: this.now() + 15 * 60_000 }), cursorScope) : null };
       }
       const binding = setup.binding;
       if ((binding?.id ?? null) !== bindingId) throw Error("Revision conflict");

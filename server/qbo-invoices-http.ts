@@ -19,7 +19,7 @@ export async function invoiceRequest(service: QboInvoices, backend: ProjectBacke
   if (req.method !== "POST" || !action || url.search) return { status: 405, body: { error: "method_not_allowed" } };
   const input = await readBody();
   const fields = action === "callback" ? ["state", "realm", "code"] : action === "approval" ? ["id", "revision", "approved", "audience"] :
-    action === "discovery" ? ["action", "realm", "rootId", "term", "page", "bindingId", "source", "projectId", "discoveryId"] :
+    action === "discovery" ? ["action", "realm", "rootId", "term", "page", "bindingId", "source", "projectId", "discoveryId", "searchCursor", "exhaustive"] :
     action === "disconnect" ? ["confirm"] : [];
   if (Object.keys(input).some(key => !fields.includes(key))) throw Error("Invalid invoice request");
   if (action === "disconnect" && input.confirm !== true) throw Error("Invalid invoice disconnect confirmation");
