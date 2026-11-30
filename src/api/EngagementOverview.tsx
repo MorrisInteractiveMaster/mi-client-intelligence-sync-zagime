@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import type { StaffProjectSummary } from "../projects/model";
 import type { ServiceArea } from "../projects/portfolio";
 import { capRollup, measureDelivery, rollup } from "../projects/delivery";
@@ -6,8 +7,8 @@ import { portalNavigate, usePortalLocation } from "./portal-location";
 import { CsvExport } from "./CsvExport";
 import { csvHours } from "./report-csv";
 
-export function EngagementOverview({ projects, areas = [], month, onOpen }: {
-  projects: StaffProjectSummary[]; areas?: ServiceArea[]; month?: string; onOpen: (id: string) => void;
+export function EngagementOverview({ projects, areas = [], month, onOpen, invoiceSection }: {
+  projects: StaffProjectSummary[]; areas?: ServiceArea[]; month?: string; onOpen: (id: string) => void; invoiceSection?: (parent: string) => ReactNode;
 }) {
   const location = usePortalLocation();
   const parent = projects.find(p => p.id === location.get("engagement"));
@@ -97,6 +98,7 @@ export function EngagementOverview({ projects, areas = [], month, onOpen }: {
       <div><dt>Delivery health</dt><dd>{blockers.length && ["Not configured", "On track"].includes(health.health) ? "Attention needed" : health.health}</dd></div>
       <div><dt>Next delivery deadline</dt><dd>{deadlines[0] ? reportDay(deadlines[0].date) : "None scheduled"}</dd></div>
     </dl>
+    {!service && invoiceSection?.(parent.id)}
     {!!blockers.length && <section aria-label="Current blockers"><h4>Current blockers</h4>
       <ul>{blockers.map(p => <li key={p.id}>Blocked · {p.name}</li>)}</ul>
     </section>}

@@ -1,7 +1,12 @@
 import type { QboSetup } from "./qbo-discovery";
-export type InvoiceStatus = "paid" | "partiallyPaid" | "unpaid" | "dueSoon" | "overdue";
+export type InvoiceStatus = "paid" | "partiallyPaid" | "unpaid" | "outstanding" | "dueToday" | "dueSoon" | "overdue";
 export const invoiceStatuses: Record<InvoiceStatus, string> = {
-  paid: "Paid", partiallyPaid: "Partially paid", unpaid: "Unpaid", dueSoon: "Due soon", overdue: "Overdue",
+  paid: "Paid or settled", partiallyPaid: "Partially paid", unpaid: "Unpaid", outstanding: "Outstanding", dueToday: "Due today", dueSoon: "Due soon", overdue: "Overdue",
+};
+
+export type InvoiceClass = "direct" | "project" | "verification";
+export const invoiceClasses: Record<InvoiceClass, string> = {
+  direct: "Direct client", project: "Project invoice", verification: "Project verification required",
 };
 
 export type Invoice = {
@@ -12,13 +17,15 @@ export type Invoice = {
   currency: string;
   total: number;
   balance: number;
+  classification?: InvoiceClass;
+  pdfAvailable?: boolean;
   projects: { id: string; name: string }[];
   customer?: string;
   sourceProjects?: { key: string; name: string }[];
   unverifiedProjects?: boolean;
   missingProjectLink?: boolean;
   note?: string;
-  approval?: { approved: boolean; revision: string; audience?: string[] };
+  approval?: { approved: boolean; revision: string; audience?: string[]; pdfApproved?: boolean };
 };
 
 export type InvoiceView = {

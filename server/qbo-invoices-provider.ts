@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { invoiceFraction } from "../src/projects/invoices";
 import { calendarDate } from "../src/projects/delivery";
 import { QboDiscoveryProvider } from "./qbo-discovery-provider";
@@ -9,6 +10,7 @@ export type InvoiceSource = {
   projectIds: string[];
   sourceProjects?: string[];
   unverifiedProjects?: boolean;
+  documentRevision?: string;
 };
 export type InvoiceMapping = { projectId: string; qboProjectId?: string; workOrder?: string };
 export type QboConfig = {
@@ -18,7 +20,7 @@ export type QboConfig = {
 type Ref = { value?: string; name?: string };
 type Line = { Description?: string; ProjectRef?: Ref; SalesItemLineDetail?: { ProjectRef?: Ref }; GroupLineDetail?: { Line?: Line[] } };
 type Entity = {
-  Id?: string; DocNumber?: string; CustomerRef?: Ref; ProjectRef?: Ref; CurrencyRef?: Ref; TxnDate?: string;
+  Id?: string; SyncToken?: string; MetaData?: unknown; LinkedTxn?: unknown; DocNumber?: string; CustomerRef?: Ref; ProjectRef?: Ref; CurrencyRef?: Ref; TxnDate?: string;
   DueDate?: string; TotalAmt?: number; Balance?: number; PrivateNote?: string; Line?: Line[]; TxnStatus?: string;
 };
 const currencies = new Set(Intl.supportedValuesOf("currency"));
@@ -60,7 +62,20 @@ function minorUnits(value: unknown, currency: string) {
   return minor;
 }
 
-export function projectInvoice(row: Entity, config: QboConfig, projectRefs?: { keys: Set<string>; aliases: Map<string, string> }): InvoiceSource | undefined {
+type ProjectRefs = { keys: Set<string>; aliases: Map<string, string> };
+function ordered(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(ordered);
+  if (value && typeof value === "object")
+    return Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b)).map(([key, entry]) => [key, ordered(entry)]));
+  return value;
+}
+
+function documentRevision(row: Entity) {
+  const { MetaData: _metadata, ...content } = row;
+  return createHash("sha256").update(JSON.stringify(ordered(content))).digest("hex");
+}
+
+export function projectInvoice(row: Entity, config: QboConfig, projectRefs?: ProjectRefs): InvoiceSource | undefined {
   const id = row.Id, customerId = row.CustomerRef?.value;
   if (!numericQboId(id) || !numericQboId(customerId) || !config.customerIds.includes(customerId)) throw Error("QBO invoice scope mismatch");
   // QBO marks a void with zero amounts and prepends “Voided” to the private note.
@@ -71,18 +86,22 @@ export function projectInvoice(row: Entity, config: QboConfig, projectRefs?: { k
     throw Error("Invalid QBO invoice dates or currency");
   const refs = new Set([customerId, row.ProjectRef?.value]);
   const native = new Set<string>();
-  if (row.ProjectRef?.value) native.add(row.ProjectRef.value);
+  function includeProject(ref: Ref | undefined) {
+    if (ref === undefined || ref === null) return;
+    native.add(numericQboId(ref.value) ? ref.value : "invalid");
+  }
+  includeProject(row.ProjectRef);
   const descriptions: string[] = [];
   function inspect(lines: Line[] | undefined, depth = 0) {
-    if (depth > 5 || !Array.isArray(lines)) return;
+    if (!Array.isArray(lines)) return;
+    if (depth > 5) { if (lines.length) native.add("invalid"); return; }
     for (const line of lines) {
-      for (const ref of [line.ProjectRef?.value, line.SalesItemLineDetail?.ProjectRef?.value]) {
-        if (!ref) continue;
-        refs.add(ref);
-        native.add(ref);
+      for (const ref of [line?.ProjectRef, line?.SalesItemLineDetail?.ProjectRef]) {
+        if (ref?.value) refs.add(ref.value);
+        includeProject(ref);
       }
-      if (typeof line.Description === "string") descriptions.push(line.Description.slice(0, 2000));
-      inspect(line.GroupLineDetail?.Line, depth + 1);
+      if (typeof line?.Description === "string") descriptions.push(line.Description.slice(0, 2000));
+      inspect(line?.GroupLineDetail?.Line, depth + 1);
     }
   }
   inspect(row.Line);
@@ -91,7 +110,12 @@ export function projectInvoice(row: Entity, config: QboConfig, projectRefs?: { k
       new RegExp("(^|[^a-z0-9.])" + workOrder.replaceAll(".", "\\.") + "(?![a-z0-9]|\\.[a-z0-9])", "i").test(description)))
   ).map(mapping => mapping.projectId))].sort();
   const sourceProjects = projectRefs ? new Set([
-    ...[...native].map(id => "project:" + id),
+    ...[...native].flatMap(id => {
+      const job = "job:" + id, project = "project:" + id;
+      const keys = projectRefs.keys;
+      if (keys.has(project) && keys.has(job)) return id === customerId ? [job] : ["ambiguous:" + id];
+      return [keys.has(job) ? job : project];
+    }),
     ...(projectRefs.keys.has("job:" + customerId) ? ["job:" + customerId] : []),
     ...[...projectRefs.aliases.entries()].filter(([alias]) => descriptions.some(description =>
       new RegExp("(^|[^a-z0-9.])" + alias.replaceAll(".", "\\.") + "(?![a-z0-9]|\\.[a-z0-9])", "i").test(description)))
@@ -102,7 +126,7 @@ export function projectInvoice(row: Entity, config: QboConfig, projectRefs?: { k
       unverifiedProjects: [...sourceProjects].some(key => !projectRefs!.keys.has(key)) }),
     ...(row.DueDate && { dueDate: row.DueDate }), ...(row.CustomerRef?.name && { customer: boundedText(row.CustomerRef.name, 160) }),
     ...(row.PrivateNote && { note: boundedText(row.PrivateNote, 500) }),
-    total: minorUnits(row.TotalAmt, currency), balance: minorUnits(row.Balance, currency), projectIds };
+    total: minorUnits(row.TotalAmt, currency), balance: minorUnits(row.Balance, currency), projectIds, documentRevision: documentRevision(row) };
 }
 
 export class QboInvoicesProvider extends QboDiscoveryProvider {
@@ -145,7 +169,58 @@ export class QboInvoicesProvider extends QboDiscoveryProvider {
     });
     if (!response.ok) throw Error("QBO revocation unavailable");
   }
-  async invoices(access: string, projectRefs?: { keys: Set<string>; aliases: Map<string, string> }, operation?: AbortSignal): Promise<InvoiceSource[]> {
+  private invoiceResource(id: string) {
+    if (!numericQboId(this.config.realm) || !numericQboId(id) || !this.config.customerIds.length)
+      throw Error("Invalid QBO invoice resource");
+    const host = this.config.sandbox ? "sandbox-quickbooks.api.intuit.com" : "quickbooks.api.intuit.com";
+    return "https://" + host + "/v3/company/" + this.config.realm + "/invoice/" + id;
+  }
+
+  async invoiceDocument(access: string, id: string, refs: ProjectRefs, signal: AbortSignal) {
+    const response = await this.request(this.invoiceResource(id) + "?minorversion=75", {
+      headers: { accept: "application/json", authorization: "Bearer " + access }, redirect: "error",
+      signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
+    });
+    if ([404, 410].includes(response.status)) throw Error("Revision conflict");
+    if (!response.ok) throw new QboDiscoveryError("qbo_invoice_pdf_unavailable");
+    const body = await response.json();
+    if (body?.Fault || body?.Invoice?.Id !== id || !this.config.customerIds.includes(body.Invoice.CustomerRef?.value))
+      throw Error("Revision conflict");
+    return projectInvoice(body.Invoice, this.config, refs);
+  }
+
+  async invoicePdf(access: string, id: string, signal: AbortSignal) {
+    const response = await this.request(this.invoiceResource(id) + "/pdf", {
+      headers: { accept: "application/pdf", authorization: "Bearer " + access }, redirect: "error",
+      signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
+    });
+    const limit = 12 * 1024 * 1024;
+    if (!response.ok || response.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "application/pdf" ||
+        Number(response.headers.get("content-length") ?? 0) > limit || !response.body) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new QboDiscoveryError("qbo_invoice_pdf_unavailable");
+    }
+    const reader = response.body.getReader();
+    const chunks: Buffer[] = [];
+    let length = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        length += value.byteLength;
+        if (length > limit) throw new QboDiscoveryError("qbo_invoice_pdf_unavailable");
+        chunks.push(Buffer.from(value));
+      }
+    } finally {
+      await reader.cancel().catch(() => undefined);
+      reader.releaseLock();
+    }
+    const pdf = Buffer.concat(chunks, length);
+    if (pdf.subarray(0, 5).toString() !== "%PDF-") throw new QboDiscoveryError("qbo_invoice_pdf_unavailable");
+    return pdf;
+  }
+
+  async invoices(access: string, projectRefs?: ProjectRefs, operation?: AbortSignal): Promise<InvoiceSource[]> {
     if (!numericQboId(this.config.realm) || !this.config.customerIds.length || !this.config.customerIds.every(numericQboId))
       throw Error("QBO invoice scope unavailable");
     const host = this.config.sandbox ? "sandbox-quickbooks.api.intuit.com" : "quickbooks.api.intuit.com";
@@ -163,9 +238,13 @@ export class QboInvoicesProvider extends QboDiscoveryProvider {
       if (!response.ok) throw Error("QBO invoice query unavailable");
       const body = await response.json();
       const result = body?.QueryResponse;
-      const page = result?.Invoice ?? [];
-      if (!result || typeof result !== "object" || Array.isArray(result) || !Array.isArray(page) ||
-          page.length > pageSize || Object.keys(result).some(field => !["Invoice", "startPosition", "maxResults", "totalCount"].includes(field)))
+      const page = result?.Invoice === undefined ? [] : result.Invoice;
+      if (body?.Fault || !result || typeof result !== "object" || Array.isArray(result) || !Array.isArray(page) ||
+          page.length > pageSize || (result.startPosition !== undefined && result.startPosition !== start && page.length) ||
+          (result.maxResults !== undefined && result.maxResults !== page.length) ||
+          (result.totalCount !== undefined && (!Number.isSafeInteger(result.totalCount) || result.totalCount < 0 ||
+            (page.length < pageSize && result.totalCount > start - 1 + page.length))) ||
+          Object.keys(result).some(field => !["Invoice", "startPosition", "maxResults", "totalCount"].includes(field)))
         throw Error("Invalid QBO invoice response");
       if (start > 500 && page.length) throw Error("QBO invoice scope too large");
       for (const item of page) {

@@ -2,8 +2,19 @@ import type { IncomingMessage } from "node:http";
 import type { ProjectBackend } from "./project-workspace";
 import type { QboInvoices } from "./qbo-invoices";
 
-export async function invoiceRequest(service: QboInvoices, backend: ProjectBackend, req: IncomingMessage, readBody: () => Promise<Record<string, unknown>>) {
+export async function invoiceRequest(service: QboInvoices, backend: ProjectBackend, req: IncomingMessage, readBody: () => Promise<Record<string, unknown>>, signal: AbortSignal) {
   const url = new URL(req.url!, "http://localhost");
+  const pdf = /^\/api\/v2\/tenants\/([-a-zA-Z0-9_]{1,128})\/invoices\/([a-f0-9]{1,64})\/pdf$/.exec(url.pathname);
+  if (pdf) {
+    if (req.method !== "GET") return { status: 405, body: { error: "method_not_allowed" } };
+    const intents = url.searchParams.getAll("intent");
+    const intent = intents[0] ?? "view";
+    if (intents.length > 1 || [...url.searchParams.keys()].some(key => key !== "intent") ||
+        (intent !== "view" && intent !== "download" && intent !== "print")) throw Error("Invalid PDF request");
+    const who = await backend.identity(req.headers.authorization ?? "");
+    const document = await service.pdf(pdf[1], who, pdf[2], intent, signal);
+    return { status: 200, pdf: document.bytes, proof: document.proof, attachment: intent === "download" };
+  }
   const match = /^\/api\/v2\/tenants\/([-a-zA-Z0-9_]{1,128})\/invoices(?:\/(connect|callback|sync|disconnect|approval|discovery))?$/.exec(url.pathname);
   if (!match) return;
   const [, tenant, action] = match;
@@ -18,7 +29,7 @@ export async function invoiceRequest(service: QboInvoices, backend: ProjectBacke
   }
   if (req.method !== "POST" || !action || url.search) return { status: 405, body: { error: "method_not_allowed" } };
   const input = await readBody();
-  const fields = action === "callback" ? ["state", "realm", "code"] : action === "approval" ? ["id", "revision", "approved", "audience"] :
+  const fields = action === "callback" ? ["state", "realm", "code"] : action === "approval" ? ["id", "revision", "approved", "audience", "pdfReview"] :
     action === "discovery" ? ["action", "realm", "rootId", "term", "page", "bindingId", "source", "projectId", "discoveryId", "searchCursor", "exhaustive"] :
     action === "disconnect" ? ["confirm"] : [];
   if (Object.keys(input).some(key => !fields.includes(key))) throw Error("Invalid invoice request");

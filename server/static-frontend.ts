@@ -26,6 +26,7 @@ export async function serveFrontend(
   const types: Record<string, string> = {
     ".html": "text/html",
     ".js": "text/javascript",
+  ".mjs": "text/javascript; charset=utf-8",
     ".css": "text/css",
     ".png": "image/png",
     ".webp": "image/webp",

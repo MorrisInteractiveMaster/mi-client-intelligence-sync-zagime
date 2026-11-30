@@ -2,6 +2,40 @@
 
 An active, verified Morris employee with access to the tenant connects QuickBooks, confirms the company identity and chooses the customer in **Invoices**. The platform persists the verified company realm, customer root and reviewed links in the existing named Firestore database. QuickBooks Time keeps its independent 06:00 America/Regina job. Invoice automation retains its separate 07:00 America/Regina schedule.
 
+## V6.3.3 · Reconcile the complete invoice register and review original PDFs
+
+The previous sync queried the approved root and verified descendants, then dropped customer-owned invoices whose project references could not be resolved. V6.3.3 separates financial ownership from project mapping. The staff register retains every verified customer-owned invoice returned by a complete sync. Root invoices without a project relationship are **Direct client**. A verified and fully mapped relationship is a **Project invoice**. An unresolved or unmapped relationship is **Project verification required** and remains private. Existing project mappings apply to future invoices and to previously synchronized invoices when staff link the source project in **Manage QuickBooks connection and project mappings**.
+
+The register keeps each invoice once. Financial comparisons use integer minor units and separate currencies. Shared invoices appear once in consolidated totals and are listed separately when a single project cannot claim the full amount. A parent can include a shared invoice once if every linked project is in that parent’s branch. Settled invoice value includes credited or otherwise adjusted balances. Issuance cohorts show current balances by invoice date. They do not show historical balances, cash collected or payment dates.
+
+**View invoice** requests the original provider-rendered PDF. Morris staff can mark it reviewed before approval. Approval without a review shares only the eligible invoice summary. For an existing approval, use **Share reviewed PDF** after reviewing the document. An approved original is accessible only to the same authorized client profiles and projects. A material provider record change, changed approval, removed access or unverifiable project relationship blocks subsequent PDF requests. A new sync preserves eligible summary approvals and requires renewed PDF review for a changed provider document. PDF requests use the existing refresh lock, verify current customer and project ownership and compare the provider invoice before and after retrieval. The portal parses PDFs in a dedicated worker and renders pages on canvas with interactive annotations disabled and retains PDF bytes in browser memory for viewing. Distinct view, print and download requests are authorized and audited. The platform stores no PDFs. [Intuit Invoice API](https://developer.intuit.com/app/developer/qbo/docs/api/accounting/most-commonly-used/invoice)
+
+### Owner-controlled image-only rollout
+
+Define the existing [read-only preflight](#1--read-only-production-preflight), `qcheck_v632_role`, [approved build](#3--approved-build-and-zero-traffic-verification), `qcandidate_image_only`, `qpromote` and `qrollback` functions below in Cloud Shell. Use the reviewed **merged** V6.3.3 SHA and the current serving revision.
+
+```bash
+qcandidate_v633() {
+  Q_READY=0
+  local prior="${Q_PRIOR:-}"
+  local serving="${prior%=100}"
+  [[ "$serving" =~ ^mi-client-prod-dashboard-[a-z0-9-]+$ && "$prior" == "$serving=100" ]] || return 1
+  qcheck_v632_role || return 1
+  qcandidate_image_only "$serving" manual-only
+}
+# Read-only checks: qpreflight, then qcheck_v632_role.
+# After build approval, set REVIEWED_SHA and approved public build settings, then qbuild.
+# Record the successful regional build ID as Q_BUILD. After candidate approval: qcandidate_v633
+# After candidate verification and separate promotion approval: qpromote "$Q_REV"
+# To restore the recorded prior traffic: qrollback
+```
+
+1. At the existing production origin, open **Invoices** as authorized Morris staff. Confirm the existing company, root customer and four mappings are present.
+2. Open **Manage QuickBooks connection and project mappings**, then **Sync invoices**. Compare the count and direct, project and verification categories with the approved QuickBooks customer register. Staff should be able to account for the nine previously held invoices. Leave any unresolved project invoice private.
+3. Compare CAD outstanding, overdue and due-today values against QuickBooks at the same cutoff and Regina date. November 30 references were **CAD 24,656.00 outstanding**, **CAD 17,765.37 overdue** and **CAD 6,890.63 due that day**. These figures are historical checkpoints and do not establish the current balances.
+4. Open a representative linked invoice with **View invoice** and compare the original PDF to QuickBooks. Mark it reviewed only after checking the actual document for confidential material. Test the approved client profile and a profile without the required access. Review current-date alerts and project rollups. Reconcile the import before enabling the independent invoice schedule.
+5. For rollback, restore prior traffic with `qrollback`. The previous image can read the mirror and approval records, but it lacks the PDF route and will exclude unresolved rows again on its next sync. Keep invoice automation off during rollback and reconciliation. An image rollback does not reverse token rotations or client approval actions.
+
 ## V6.3.2 · Resume the saved binding with the restricted Firestore role
 
 On November 30, 2026, production refreshed OAuth, verified the customer, discovered four candidate jobs or projects, and saved the discovery checkpoint. Finalization then returned `qbo_discovery_storage` at 15:39:51 and 15:45:09 UTC. The deployed finalization called a document delete, which requires `datastore.entities.delete`. The reviewed production role has only database get and metadata get, entity create, get, list and update. This confirms a permission mismatch. The original Firestore exception was suppressed, so permission denial is the inferred cause of those exact requests. [Firestore Native mode permissions](https://docs.cloud.google.com/firestore/native/docs/security/iam#required_permissions_for_api_methods)

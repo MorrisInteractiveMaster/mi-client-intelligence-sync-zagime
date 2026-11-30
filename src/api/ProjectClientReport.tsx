@@ -25,6 +25,7 @@ import { isOtherContact } from "../projects/other-contacts";
 import { WorkspaceNavigation, type WorkspaceGroup } from "./WorkspaceNavigation";
 import { ReceiptText } from "lucide-react";
 import { Invoices, useInvoices, invoiceNavNotice } from "./Invoices";
+import { invoiceProjectScope, ProjectInvoices } from "./ProjectInvoices";
 import { ReportingMonthField, ReportingPeriod } from "./ReportingPeriod";
 import { readReportingRange } from "./reporting-period";
 import { reportingTimeMonth } from "../projects/time-history";
@@ -262,6 +263,7 @@ function ScopedClientReport({ client, tenant, month, onDenied, preview, previewT
   const portfolio = report.portfolio;
   const hierarchy = report.hierarchy ?? {};
   const delegatedTotals = rollup(visible.map(p => ({ ...p, delivery: { ...deliveryDefaults, parentId: hierarchy[p.id]?.parentId } })));
+  const invoiceHierarchy = visible.map(item => ({ id: item.id, parentId: hierarchy[item.id]?.parentId }));
   const children = project ? visible.filter(p => hierarchy[p.id]?.parentId === project.id) : [];
   const selectedArea = area;
   const delivery = clientDelivery(report);
@@ -412,6 +414,8 @@ function ScopedClientReport({ client, tenant, month, onDenied, preview, previewT
         {activeEngagement && <ParentEngagementCard engagement={activeEngagement} period={period}
           onOpen={activeEngagement.project ? () => choose("project:" + activeEngagement.id) : undefined}
           onFilter={setStatus} />}
+        {activeEngagement && preview?.mode !== "draft" && <ProjectInvoices client={client} tenant={tenant} view={invoiceModel.view}
+          scope={invoiceProjectScope(activeEngagement.id, invoiceHierarchy)} />}
         {useExplorer && <ClientProjectExplorer delivery={delivery} params={location} rows={scoped} scoped={view !== "projects"}
           onOpen={openExplorerProject} managersFor={row => directoryFor(row.project.id).filter(person =>
             row.placement?.managerIds?.includes(person.id) || row.placement?.leadId === person.id).map(person => person.name).join(", ")}
@@ -488,6 +492,8 @@ function ScopedClientReport({ client, tenant, month, onDenied, preview, previewT
           delivery={activeProject.delivery} department={activeProject.department}
           parent={activeProject.parent && { ...activeProject.parent, budget: hierarchy[activeProject.parent.id] }}
           history={report.historyByProject?.[project.id]} descendantTotals={delegatedTotals.get(project.id)} detail />
+        {preview?.mode !== "draft" && <ProjectInvoices client={client} tenant={tenant} view={invoiceModel.view}
+          scope={invoiceProjectScope(project.id, invoiceHierarchy)} />}
         {!!children.length && <section aria-label="Child projects"><h3>Child projects</h3><ul className="delivery-client-tree">{children.map(child => <li key={child.id}><button type="button" className="exec-text-button" onClick={() => choose("project:" + child.id)}>{child.name}</button></li>)}</ul></section>}
         {project.plan.basis === "monthly" && project.plan.targetSeconds > 0
           ? <DotChart report={presentReport} kind="plan" draft={preview?.mode === "draft"} onLink={choose} onOpen={trigger => openOverlay("chart", "plan", trigger)} />
