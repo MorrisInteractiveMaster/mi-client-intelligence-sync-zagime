@@ -1,5 +1,8 @@
 export type QboCompany = { realm: string; name: string; currency: string };
 export type QboCustomer = { id: string; name: string; parentId?: string; active: boolean };
+export type QboCustomerSearchPage = {
+  matches: QboCustomer[]; phase: "name" | "variants" | "inventory"; examined: number; total?: number; cursor: string | null;
+};
 export type QboSourceProject = {
   key: string; id: string; name: string; customerId: string; active: boolean; kind: "job" | "project";
 };
@@ -11,6 +14,8 @@ export type QboDiscoveryProgress = {
   pages: number; examined: number; discovered: number; error?: string;
 };
 export const qboDiscoveryMessages: Record<string, string> = {
+  qbo_customer_search_expired: "This search checkpoint expired. Start the search again.",
+  qbo_customer_search_changed: "The QuickBooks customer inventory changed during paging. Start a new search to check the current inventory.",
   qbo_customer_invalid: "QuickBooks could not verify the selected top-level customer. Search again and confirm the correct customer.",
   qbo_discovery_rate_limited: "QuickBooks is limiting requests. Wait a moment, then retry discovery.",
   qbo_discovery_timeout: "QuickBooks took too long to respond. Retry discovery from the last saved page.",

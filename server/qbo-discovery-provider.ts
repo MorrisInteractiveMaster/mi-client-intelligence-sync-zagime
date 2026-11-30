@@ -1,5 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { QboDiscoveryError, qboDiagnostic } from "./qbo-diagnostics";
 import type { QboCompany, QboCustomer, QboSourceProject } from "../src/projects/qbo-discovery";
 import type { QboConfig } from "./qbo-invoices-provider";
@@ -32,6 +32,26 @@ const escaped = (value: string) => value.replaceAll("\\", "\\\\").replaceAll("'"
 const queryBase = "select * from Customer where Active in (true,false)";
 const withPage = (query: string, offset: number, size: number) => query + " startposition " + (offset + 1) + " maxresults " + size;
 
+const sortedCustomers = queryBase + " orderby DisplayName";
+const targetSearchSize = 100;
+const inventorySearchSize = 1000;
+export type CustomerSearchState = {
+  id: string; phase: "name" | "variants" | "inventory"; offset: number; matched: boolean; total?: number; fingerprint?: string;
+};
+
+function selectableCustomers(rows: CustomerRow[], term?: string) {
+  return rows.flatMap(row => {
+    try {
+      const entry = customer(row);
+      return !entry.parentId && (term === undefined || folded(entry.name).includes(term)) ? [entry] : [];
+    } catch { return []; }
+  });
+}
+
+function searchFingerprint(rows: CustomerRow[]) {
+  return createHash("sha256").update(JSON.stringify(rows.map(row => row?.Id ?? null))).digest("hex");
+}
+
 export function customerHierarchy(rows: QboCustomer[], root: string) {
   const byId = new Map(rows.map(row => [row.id, row]));
   const selected = byId.get(root);
@@ -61,6 +81,8 @@ export function verifiedDescendants(rows: QboCustomer[], root: string) {
 }
 
 export class QboDiscoveryProvider {
+  private customerIndex?: { realm: string; rows: QboCustomer[]; total: number; expires: number };
+  private indexBuild?: { realm: string; id: string; offset: number; rows: QboCustomer[]; expires: number };
   constructor(readonly config: QboConfig, protected request: typeof fetch = fetch) {}
   private async metadata(url: string, init: RequestInit, operation?: AbortSignal, onRetry?: (error: QboDiscoveryError) => void) {
     const budget = AbortSignal.any([AbortSignal.timeout(providerBudgetMs), ...(operation ? [operation] : [])]);
@@ -142,18 +164,93 @@ export class QboDiscoveryProvider {
       throw new QboDiscoveryError("qbo_discovery_pagination", 409);
     return rows;
   }
-  async search(access: string, realm: string, input: string | undefined, page: number) {
-    const term = input === undefined ? undefined : customerQueryTerm(input);
-    const size = term === undefined ? customerPageSize : discoveryPageSize;
-    // Intuit does not promise accent-insensitive LIKE. Filter a stable series of metadata pages locally.
-    const rows = await this.customerQuery(access, realm, queryBase + " orderby DisplayName", (page - 1) * size, size);
-    const matches = rows.flatMap(row => {
+  async browse(access: string, realm: string, page: number) {
+    const offset = (page - 1) * customerPageSize;
+    // Look ahead one raw row so an exact multiple does not produce a phantom page.
+    const rows = await this.customerQuery(access, realm, sortedCustomers, offset, customerPageSize + 1);
+    return { matches: selectableCustomers(rows.slice(0, customerPageSize)), more: rows.length > customerPageSize };
+  }
+  private async customerCount(access: string, realm: string): Promise<number> {
+    const query = queryBase.replace("select *", "select count(*)");
+    const body = await this.read(access, realm, "query?" + new URLSearchParams({ query, minorversion: "75" }));
+    const total = body?.QueryResponse?.totalCount;
+    if (body?.Fault || !Number.isSafeInteger(total) || total < 0)
+      throw new QboDiscoveryError("qbo_customer_search_changed", 409);
+    return total;
+  }
+  async search(access: string, realm: string, input: string, state?: CustomerSearchState, exhaustive = false) {
+    const term = customerQueryTerm(input);
+    const current: CustomerSearchState = state ?? {
+      phase: exhaustive ? "inventory" : "name", offset: 0, matched: false, id: randomUUID(),
+    };
+    if (current.phase !== "inventory") {
+      const literal = input.trim().normalize("NFC");
+      // Intuit LIKE can be accent-sensitive. Keep consonants as anchors and
+      // verify each candidate against the literal accent-folded term locally.
+      const variant = term.replace(/[aeiouy%]+/g, "%");
+      const usefulVariant = variant !== literal && variant.replaceAll("%", "").trim().length >= 3;
+      const pattern = current.phase === "name" ? literal : variant;
+      const query = queryBase + " and DisplayName like '%" + escaped(pattern) + "%' orderby DisplayName";
+      let rows: CustomerRow[];
       try {
-        const entry = customer(row);
-        return !entry.parentId && (term === undefined || folded(entry.name).includes(term)) ? [entry] : [];
-      } catch { return []; }
-    });
-    return { matches, more: rows.length === size };
+        rows = await this.customerQuery(access, realm, query, current.offset, targetSearchSize);
+      } catch (error) {
+        // Some companies reject a LIKE pattern. Fall back to locally verified
+        // matching; authentication and transient failures still surface to staff.
+        if (!(error instanceof QboDiscoveryError) || error.providerStatus !== 400) throw error;
+        return { matches: [], phase: current.phase, examined: current.offset,
+          next: { ...current, phase: "inventory" as const, offset: 0, fingerprint: undefined } };
+      }
+      const fingerprint = searchFingerprint(rows);
+      if (current.fingerprint === fingerprint) throw new QboDiscoveryError("qbo_customer_search_changed", 409);
+      const matches = selectableCustomers(rows, term);
+      const matched = current.matched || matches.length > 0;
+      let next: CustomerSearchState | undefined;
+      if (rows.length === targetSearchSize) next = { ...current, offset: current.offset + rows.length, matched, fingerprint };
+      else if (current.phase === "name" && usefulVariant) next = { ...current, phase: "variants", offset: 0, matched, fingerprint: undefined };
+      else if (!matched) next = { ...current, phase: "inventory", offset: 0, fingerprint: undefined };
+      return { matches, phase: current.phase, examined: current.offset + rows.length, next };
+    }
+
+    // Reuse only a complete, short-lived identity index. A scan cursor works
+    // across runtime instances even if its optional index builder is lost.
+    const cached = this.customerIndex;
+    if (current.total === undefined && cached?.realm === realm && cached.expires > Date.now()) {
+      const matches = cached.rows.filter(entry => folded(entry.name).includes(term));
+      if (matches.length <= inventorySearchSize)
+        return { matches, phase: "inventory" as const, examined: cached.total, total: cached.total, next: undefined };
+    }
+
+    const total = current.total ?? await this.customerCount(access, realm);
+    const rows = total > current.offset ?
+      await this.customerQuery(access, realm, sortedCustomers, current.offset, inventorySearchSize) : [];
+    const examined = current.offset + rows.length;
+    const fingerprint = searchFingerprint(rows);
+    if (rows.length !== Math.min(total - current.offset, inventorySearchSize) || current.fingerprint === fingerprint)
+      throw new QboDiscoveryError("qbo_customer_search_changed", 409);
+    if (examined === total && await this.customerCount(access, realm) !== total)
+      throw new QboDiscoveryError("qbo_customer_search_changed", 409);
+    const candidates = selectableCustomers(rows);
+    this.indexCustomerPage(realm, current, total, examined, candidates);
+    return {
+      matches: candidates.filter(entry => folded(entry.name).includes(term)),
+      phase: "inventory" as const, examined, total,
+      next: examined < total ? { ...current, total, offset: examined, fingerprint } : undefined,
+    };
+  }
+  private indexCustomerPage(realm: string, state: CustomerSearchState, total: number, examined: number, rows: QboCustomer[]) {
+    if (total > 50_000) return;
+    if (state.offset === 0) this.indexBuild = { realm, id: state.id, offset: 0, rows: [], expires: Date.now() + 15 * 60_000 };
+    const build = this.indexBuild;
+    if (!build || build.realm !== realm || build.id !== state.id || build.offset !== state.offset || build.expires <= Date.now()) return;
+    build.rows.push(...rows);
+    build.offset = examined;
+    if (examined === total) {
+      this.indexBuild = undefined;
+      if (new Set(build.rows.map(row => row.id)).size !== build.rows.length)
+        throw new QboDiscoveryError("qbo_customer_search_changed", 409);
+      this.customerIndex = { realm, rows: build.rows, total, expires: Date.now() + 10 * 60_000 };
+    }
   }
   async root(access: string, realm: string, id: string, signal?: AbortSignal) {
     const root = await this.customer(access, realm, id, signal);

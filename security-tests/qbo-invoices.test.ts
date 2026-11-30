@@ -65,6 +65,11 @@ test("invoice connection, mirror, publication, and responsive workspaces are ten
     const parent = customers.find(candidate => candidate.Id === row.ParentRef?.value);
     return parent && depth < 5 ? qualified(parent, depth + 1) + ":" + row.DisplayName : row.DisplayName;
   };
+  const searchInventory = Array.from({ length: 10_040 }, (_, i) => ({
+    Id: String(10000 + i), DisplayName: "Synthetic account " + i.toString().padStart(5, "0"), Active: true,
+  }));
+  let pauseCustomerSearch = true;
+  const searchOffsets: number[] = [];
   let pauseDiscovery = true;
   const discoveryOffsets: number[] = [];
   const native = [{ id: "31", name: "WO1268 — Board reporting", status: "OPEN", account: { id: "123" }, customer: { id: "600" } }];
@@ -98,7 +103,21 @@ test("invoice connection, mirror, publication, and responsive workspaces are ten
     }
     const query = url.searchParams.get("query")!;
     if (query.includes("from Customer")) {
-      if (!query.includes("orderby FullyQualifiedName")) return Response.json({ QueryResponse: { Customer: customers } });
+      if (!query.includes("orderby FullyQualifiedName")) {
+        const sorted = [...searchInventory, ...customers].sort((a, b) => a.DisplayName.localeCompare(b.DisplayName));
+        if (query.startsWith("select count")) return Response.json({ QueryResponse: { totalCount: sorted.length } });
+        const start = Number(/startposition (\d+)/.exec(query)![1]);
+        const size = Number(/maxresults (\d+)/.exec(query)![1]);
+        if (query.includes("DisplayName like")) return Response.json({ QueryResponse: {} });
+        if (size === 1000) {
+          searchOffsets.push(start);
+          if (start === 1001 && pauseCustomerSearch) {
+            await new Promise(resolve => setTimeout(resolve, 900));
+            return new Response(null, { status: 429, headers: { "Retry-After": "30" } });
+          }
+        }
+        return Response.json({ QueryResponse: { startPosition: start, Customer: sorted.slice(start - 1, start - 1 + size) } });
+      }
       const start = Number(/startposition (\d+)/.exec(query)?.[1]);
       discoveryOffsets.push(start);
       if (pauseDiscovery && start === 101) {
@@ -239,12 +258,40 @@ test("invoice connection, mirror, publication, and responsive workspaces are ten
       assert.equal(await page.getByRole("button", { name: "Sync invoices" }).isDisabled(), true);
       await setup.getByRole("button", { name: "Confirm company" }).click();
       await setup.getByRole("button", { name: "Browse Customers" }).click();
-      await setup.getByRole("button", { name: /Zagimē Synthetic Nation Foundation/ }).waitFor();
-      await setup.getByRole("searchbox", { name: "Search for a customer" }).fill("ZAGIME Synthetic");
+      await setup.getByRole("combobox", { name: "QuickBooks customer directory" }).waitFor();
+      await setup.getByRole("searchbox", { name: "Search for a customer" }).fill("ZAGIME");
+      assert.equal(await setup.getByRole("combobox", { name: "QuickBooks customer directory" }).count(), 0);
       await setup.getByRole("button", { name: "Search", exact: true }).click();
-      await setup.getByRole("button", { name: /Zagimē Synthetic Nation Foundation/ }).waitFor();
+      await setup.getByText(/Checking company inventory: 1,000 of 10,044 records checked/).waitFor();
+      assert.equal(await setup.getByText(/No matching customers/).count(), 0);
+      await page.screenshot({ path: join(evidence, "qbo-search-inventory-progress-1440.png"), animations: "disabled" });
+      await setup.getByRole("alert").filter({ hasText: "QuickBooks is limiting requests" }).waitFor();
+      await page.screenshot({ path: join(evidence, "qbo-search-rate-limit-1440.png"), animations: "disabled" });
+      pauseCustomerSearch = false;
+      await setup.getByRole("button", { name: "Retry search" }).click();
+      await setup.getByText("Search complete · 2 matching customers").waitFor();
+      assert.deepEqual(searchOffsets, [1, 1001, 1001, 2001, 3001, 4001, 5001, 6001, 7001, 8001, 9001, 10001]);
+      const picker = setup.getByRole("combobox", { name: "Matching QuickBooks customers" });
+      assert.equal(await picker.inputValue(), "");
+      assert.deepEqual(await picker.locator("option").allTextContents(), [
+        "Select a customer", "Zagimē Synthetic Nation · Active · Ref. ending 600",
+        "Zagimē Synthetic Nation Foundation · Active · Ref. ending 900",
+      ]);
+      const searchInput = await setup.getByRole("searchbox", { name: "Search for a customer" }).boundingBox();
+      const searchButton = await setup.getByRole("button", { name: "Search", exact: true }).boundingBox();
+      assert.ok(searchInput && searchButton);
+      assert.ok(Math.abs((searchInput.y + searchInput.height) - (searchButton.y + searchButton.height)) <= 1);
       await page.screenshot({ path: join(evidence, "qbo-customer-discovery-1440.png"), fullPage: true, animations: "disabled" });
-      await setup.getByRole("button", { name: /Zagimē Synthetic Nation Active/ }).click();
+      await picker.selectOption("600");
+      await page.setViewportSize({ width: 390, height: 844 });
+      await picker.scrollIntoViewIfNeeded();
+      await setup.getByText("Active · Ref. ending 600", { exact: true }).waitFor();
+      assert.ok(await page.locator("body").evaluate(body => body.scrollWidth <= window.innerWidth));
+      const mobilePicker = await picker.boundingBox();
+      assert.ok(mobilePicker && mobilePicker.x >= 0 && mobilePicker.x + mobilePicker.width <= 390);
+      await page.screenshot({ path: join(evidence, "qbo-customer-picker-390.png"), animations: "disabled" });
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.evaluate(() => window.scrollTo(0, 0));
       page.once("dialog", dialog => dialog.accept());
       await setup.getByRole("button", { name: "Confirm customer binding" }).click();
       await setup.getByText(/1 customer page checked · 100 customer records examined/).waitFor();
