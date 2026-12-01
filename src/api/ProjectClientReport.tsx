@@ -54,6 +54,7 @@ type ReportScope = {
   month: string;
   onDenied: () => void;
   previewToolbar?: ReactNode;
+  financeProfile?: string;
   preview?: { mode: "published" | "draft"; scope?: string };
 };
 
@@ -66,7 +67,7 @@ export function ProjectClientReport(props: ReportScope) {
   );
 }
 
-function ScopedClientReport({ client, tenant, month, onDenied, preview, previewToolbar }: ReportScope) {
+function ScopedClientReport({ client, tenant, month, onDenied, preview, previewToolbar, financeProfile }: ReportScope) {
   const [result, setResult] = useState<{
     client: SecuredApiClient;
     month: string;
@@ -77,7 +78,7 @@ function ScopedClientReport({ client, tenant, month, onDenied, preview, previewT
   const location = usePortalLocation();
   const nativeClient = usePlatformRoute()?.kind === "client";
   const view = location.get("view") || "overview";
-  const invoiceModel = useInvoices(client, tenant, preview);
+  const invoiceModel = useInvoices(client, tenant, preview && { mode: preview.mode, scope: financeProfile });
   const search = location.get("q")?.slice(0, 120) || "";
   const status = location.get("status") || "all";
   const effortUnit = location.get("effort-unit") === "hours" ? "hours" : "percentage";

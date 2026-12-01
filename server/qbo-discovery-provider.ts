@@ -307,7 +307,8 @@ export class QboDiscoveryProvider {
   }
   async projectPage(access: string, realm: string, customers: Set<string>, signal: AbortSignal, after?: string) {
     const projects: QboSourceProject[] = [];
-    if (!this.config.nativeProjects) return { projects, after: undefined, examined: 0 };
+    const excludedProjects: string[] = [];
+    if (!this.config.nativeProjects) return { projects, excludedProjects, after: undefined, examined: 0 };
     const host = this.config.sandbox ? "qb-sandbox.api.intuit.com" : "qb.api.intuit.com";
     const payload = await this.metadata("https://" + host + "/graphql", {
       method: "POST",
@@ -326,7 +327,7 @@ export class QboDiscoveryProvider {
       if (!numeric(node?.id) || node.account?.id !== realm || seen.has(node.id))
         throw new QboDiscoveryError("qbo_discovery_validation");
       seen.add(node.id);
-      if (!customers.has(node.customer?.id)) continue;
+      if (!customers.has(node.customer?.id)) { excludedProjects.push("project:" + node.id); continue; }
       if (!label(node.name)) throw new QboDiscoveryError("qbo_discovery_validation");
       projects.push({ key: "project:" + node.id, id: node.id, name: label(node.name), customerId: node.customer.id,
         active: !["COMPLETED", "CANCELLED", "CLOSED", "INACTIVE"].includes(node.status), kind: "project" });
@@ -335,12 +336,13 @@ export class QboDiscoveryProvider {
     if (data.pageInfo.hasNextPage &&
         (typeof next !== "string" || !next || next.length > 1024 || next === after || !data.edges.length))
       throw new QboDiscoveryError("qbo_discovery_pagination", 409);
-    return { projects, after: next as string | undefined, examined: data.edges.length as number };
+    return { projects, excludedProjects, after: next as string | undefined, examined: data.edges.length as number };
   }
   async projects(access: string, realm: string, customers: Set<string>, signal: AbortSignal) {
     const projects: QboSourceProject[] = [];
     const seen = new Set<string>();
     const cursors = new Set<string>();
+    const excludedProjects = new Set<string>();
     let after: string | undefined;
     for (let page = 0; page < 20; page++) {
       const result = await this.projectPage(access, realm, customers, signal, after);
@@ -349,7 +351,12 @@ export class QboDiscoveryProvider {
         seen.add(project.key);
         projects.push(project);
       }
-      if (!result.after) return projects;
+      for (const key of result.excludedProjects) {
+        if (seen.has(key)) throw new QboDiscoveryError("qbo_discovery_pagination", 409);
+        seen.add(key);
+        excludedProjects.add(key);
+      }
+      if (!result.after) return { projects, excludedProjects: [...excludedProjects] };
       if (cursors.has(result.after)) throw new QboDiscoveryError("qbo_discovery_pagination", 409);
       cursors.add(result.after);
       after = result.after;

@@ -82,7 +82,7 @@ try {
   console.error("QBO Invoice scheduling disabled: review its runtime configuration.");
 }
 const server = apiServer(backend, {
-  invoices: new QboInvoices(projectStore, invoiceProvider),
+  invoices: new QboInvoices(projectStore, invoiceProvider, Date.now, runtime.auth),
   authorizeInvoiceSchedule,
   allowedOrigin: process.env.ALLOWED_ORIGIN,
   projects: new ProjectBackend(projectStore, identity, { issuer: `https://securetoken.google.com/${projectId}`, audience: projectId, now: Date.now }),

@@ -155,11 +155,44 @@ dialog.mi-invoice-pdf::backdrop { background:rgba(8,15,22,.78); }
 .mi-invoice-project-links { display:flex; flex-wrap:wrap; gap:2px 8px; }
 .nordic.secure-shell .mi-invoice-project-links button { text-align:start; padding:0; min-height:28px; }
 .mi-invoice-document { gap:5px; flex-wrap:wrap; }
-.mi-finance-access summary { padding:4px 0; cursor:pointer; }
-.mi-finance-access p { color:var(--mi-muted); }
-.mi-finance-access ul { padding:0; margin:7px 0; list-style:none; }
-.mi-finance-access li { display:flex; justify-content:space-between; flex-wrap:wrap; align-items:center; gap:7px; border-top:1px solid var(--mi-line); padding:5px 0; }
-.mi-finance-access li small { display:block; }
+.nordic.secure-shell .mi-invoices .mi-finance-preview-link {
+  display:inline-flex; align-items:center; min-height:44px; gap:7px; padding:8px 12px; border-radius:8px;
+  color:#f0f6fd; background:#ffffff0f; border:1px solid #b7d1e060; text-decoration:none; font-size:.85rem; font-weight:750;
+}
+.nordic.secure-shell .mi-invoices .mi-finance-preview-link:is(:hover,:focus-visible) { background:#ffffff26; border-color:#d1e3f0; }
+.mi-invoice-preview-controls { align-items:center; }
+.nordic.secure-shell .mi-invoices .mi-invoice-preview-controls select { max-inline-size:min(18rem,100%); }
+.mi-invoice-preview-label { color:#dae6f0; font-size:.81rem; }
+.nordic.secure-shell dialog.mi-finance-access {
+  position:fixed; inset:0 0 0 auto; margin:0; box-sizing:border-box; border:0; border-inline-start:1px solid var(--mi-line);
+  padding:0; width:min(33rem,100vw); height:100dvh; min-width:0; max-width:100%; max-height:100%;
+  color:var(--mi-ink); background:var(--mi-surface); box-shadow:-12px 0 50px #0b1a2c38;
+  opacity:0; transform:translateX(24px);
+}
+.nordic.secure-shell dialog.mi-finance-access[open] { opacity:1; transform:translateX(0); }
+dialog.mi-finance-access::backdrop { background:#08132199; }
+@media (prefers-reduced-motion:no-preference) {
+  .nordic.secure-shell dialog.mi-finance-access {
+    transition:opacity .2s ease,transform .2s ease,display .2s allow-discrete,overlay .2s allow-discrete;
+  }
+  @starting-style {
+    .nordic.secure-shell dialog.mi-finance-access[open] { opacity:0; transform:translateX(24px); }
+  }
+}
+.mi-finance-access-content { display:grid; gap:12px; min-width:0; padding:clamp(16px,4vw,28px); }
+.nordic.secure-shell .mi-finance-access-content header { display:flex; align-items:start; justify-content:space-between; gap:12px; padding:0; }
+.nordic.secure-shell .mi-finance-access-content h2 { margin:2px 0 0; color:var(--mi-ink); font-size:1.4rem; }
+.mi-finance-access-eyebrow { font-weight:700; color:var(--mi-muted); font-size:.8rem; }
+.mi-finance-access-content p { margin:0; color:var(--mi-muted); }
+.mi-finance-access-content ul { padding:0; margin:0; list-style:none; display:grid; gap:8px; }
+.mi-finance-access-content li,.mi-finance-confirm {
+  background:var(--mi-background); border:1px solid var(--mi-line); border-radius:12px; padding:12px;
+}
+.mi-finance-access-content li { display:flex; justify-content:space-between; flex-wrap:wrap; align-items:center; gap:8px; }
+.mi-finance-access-content li:hover,.mi-finance-access-content li:focus-within { border-color:var(--fin-blue); }
+.mi-finance-access-content li small { display:block; color:var(--mi-muted); overflow-wrap:anywhere; }
+.mi-finance-confirm h3 { font-size:1rem; margin:0 0 5px; }
+.mi-finance-confirm button { margin:8px 8px 0 0; }
 @container (max-width:995px) { .mi-finance-kpis { grid-template-columns:repeat(2,minmax(0,1fr)); } }
 @container (max-width:740px) { .mi-finance-grid { grid-template-columns:1fr; } }
 @container (max-width:360px) {
