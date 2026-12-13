@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
 import { Check, ChevronRight, FolderKanban, Layers3 } from "lucide-react";
 import { isProgramType, type Delivery } from "../projects/delivery";
 import { hoursToSeconds } from "../projects/duration";
@@ -117,7 +117,7 @@ export function ProjectCreation({ fromTime, initialName, projects, portfolio, pr
     setInvalidStep(undefined);
   }
 
-  const suggested = proposals(discovered ?? [], projects, departments, codes);
+  const suggested = useMemo(() => proposals(discovered ?? [], projects, departments, codes), [discovered, projects, departments, codes]);
   const chosen = suggested.find(p => p.job === pendingJobCode);
   function assignSource(id: string) {
     change(setPendingJobCode, id);

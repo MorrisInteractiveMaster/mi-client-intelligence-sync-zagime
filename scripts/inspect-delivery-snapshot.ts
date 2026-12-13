@@ -2,10 +2,14 @@ import { createHash } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
 import { checkHierarchy, MAX_DELIVERY_PROJECTS, parseDelivery } from "../src/projects/delivery";
 
+import { recognizeWorkOrder } from "../src/projects/reconciliation";
+
 interface Snapshot {
+  departmentCodes?: Record<string,string>;
+  automaticTimeAllocations?: { sourceId:string; retired?:boolean; sourceRevision:string; seconds:number; projectId:string; account:string; jobcodeId:string }[];
   projects: { id: string; schemaVersion: number; purged?: true; timeAnchorOnly?: boolean; delivery?: unknown }[];
   rawTime: { record: { id: string; seconds: number; sourceWorkOrderId: string; revision: string }; deleted?: boolean }[];
-  timeMappings: { account: string; jobcodeId: string; projectId: string; scopeProjectId?: string }[];
+  timeMappings: { sourceJob?: { name: string; id: string; missing: boolean; active: boolean }; aliases?: string[]; reviewedAttribution?: boolean; account: string; jobcodeId: string; projectId: string; scopeProjectId?: string }[];
   allocationHeads: { sourceId: string; portions: { projectId: string; seconds: number }[]; appliedPortions?: { projectId: string; seconds: number }[]; needsReview?: boolean }[];
 }
 export function inspectDeliverySnapshot(value: unknown) {
@@ -25,6 +29,8 @@ export function inspectDeliverySnapshot(value: unknown) {
   const active = snapshot.rawTime.filter(envelope => !envelope.deleted);
   if (active.some(envelope => !Number.isSafeInteger(envelope.record.seconds) || envelope.record.seconds < 0 || !envelope.record.revision))
     throw Error("Invalid recorded duration or source revision");
+  const heads = new Set(snapshot.allocationHeads.map(h => h.sourceId));
+  if (heads.size !== snapshot.allocationHeads.length) throw Error("Duplicate manual allocation head");
   let allocatedSeconds = 0;
   for (const head of snapshot.allocationHeads) {
     const source = raw.get(head.sourceId);
@@ -39,6 +45,35 @@ export function inspectDeliverySnapshot(value: unknown) {
   const recordedSeconds = active.reduce((sum, envelope) => sum + envelope.record.seconds, 0);
   if (!Number.isSafeInteger(recordedSeconds) || !Number.isSafeInteger(allocatedSeconds) || allocatedSeconds > recordedSeconds)
     throw Error("Invalid snapshot totals");
+  let automaticSeconds: number | null = null;
+  if (snapshot.automaticTimeAllocations) {
+    const counted = new Set<string>();
+    automaticSeconds = 0;
+    for (const a of snapshot.automaticTimeAllocations) {
+      if (a.retired === true) continue;
+      const source = raw.get(a.sourceId);
+      // Manual history takes precedence, including an intentional empty correction.
+      if (heads.has(a.sourceId)) continue;
+      if (counted.has(a.sourceId) || !source || source.deleted || !graph.has(a.projectId) ||
+          source.record.revision !== a.sourceRevision || source.record.seconds !== a.seconds ||
+          source.record.sourceWorkOrderId !== a.jobcodeId || !snapshot.timeMappings.some(m =>
+            m.jobcodeId === a.jobcodeId && m.account === a.account && m.projectId === a.projectId && m.reviewedAttribution))
+        throw Error("Review automatic classification against source revision and mapping");
+      counted.add(a.sourceId);
+      automaticSeconds += a.seconds;
+    }
+    if (!Number.isSafeInteger(automaticSeconds) || automaticSeconds + allocatedSeconds > recordedSeconds)
+      throw Error("Review automatic and manual totals");
+  }
+  const catalogue = snapshot.timeMappings.map(m => {
+    if (!graph.has(m.projectId) || !graph.has(m.scopeProjectId ?? m.projectId) ||
+        (m.sourceJob && m.sourceJob.id !== m.jobcodeId)) throw Error("Review mapping identity");
+    const p = recognizeWorkOrder(m.sourceJob?.name ?? "", snapshot.departmentCodes);
+    return { jobcodeId: m.jobcodeId, project: m.projectId, reviewed: !!m.reviewedAttribution,
+      current: m.sourceJob?.active === true && !m.sourceJob.missing,
+      previousCode: m.aliases?.length ? recognizeWorkOrder(m.aliases.at(-1)!).code : undefined,
+      aliasCount: m.aliases?.length ?? 0, code: p.code, family: p.family, kind: p.kind, area: p.areaId, recognition: p.recognition };
+  });
   const orderIds = [...orders].sort();
   const reviewedJobs = ["132160684", "135372950", "132160686", "136571342"];
   const attribution = reviewedJobs.map(jobcodeId => {
@@ -51,6 +86,8 @@ export function inspectDeliverySnapshot(value: unknown) {
   ]);
   return {
     readOnly: true, projects: projects.filter(p => !p.timeAnchorOnly).length, projectsWithDelivery: snapshot.projects.filter(p => p.delivery).length,
+    catalogue, duplicateCodes: [...new Set(catalogue.filter((row,i) => row.code && catalogue.some((other,j) => j !== i && other.code === row.code)).map(row => row.code))],
+    automaticSeconds, remainingSeconds: automaticSeconds === null ? null : recordedSeconds - allocatedSeconds - automaticSeconds,
     workOrders: orders.size, sourceEntries: raw.size, recordedSeconds, allocatedSeconds,
     unallocatedSeconds: recordedSeconds - allocatedSeconds,
     correctionsForReview: snapshot.allocationHeads.filter(head => head.needsReview).length, attribution,

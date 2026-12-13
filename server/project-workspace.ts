@@ -283,12 +283,13 @@ export class ProjectStore {
           const jobs = delivery?.workOrderIds;
           const pendingJob = delivery?.pendingTimeJobcodeId;
           if (pendingJob && pendingJob !== old?.delivery?.pendingTimeJobcodeId) {
-            const [candidates, pending] = await Promise.all([
+            const [candidates, pending, pendingEdits] = await Promise.all([
               tx.get(a.root.collection("timeMappings").where("jobcodeId", "==", pendingJob).limit(2)),
               tx.get(a.root.collection("projects").where("delivery.pendingTimeJobcodeId", "==", pendingJob).limit(2)),
+              tx.get(a.root.collection("projectDrafts").where("content.delivery.pendingTimeJobcodeId", "==", pendingJob).limit(2)),
             ]);
             const candidate = candidates.docs[0];
-            if (candidates.size !== 1 || pending.docs.some(doc => doc.id !== id) ||
+            if (candidates.size !== 1 || [...pending.docs, ...pendingEdits.docs].some(doc => doc.id !== id) ||
                 !candidate.get("catalog") || candidate.get("sourceJob.active") !== true ||
                 candidate.get("sourceJob.missing") !== false || candidate.get("reviewedAttribution") === true ||
                 candidate.get("projectId") !== "time-" + candidate.id || candidate.get("scopeProjectId") !== candidate.get("projectId"))

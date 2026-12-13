@@ -208,8 +208,8 @@
 .time-col-select { width: 40px; }
 .time-col-date { width: 101px; }
 .time-col-consultant { width: 128px; }
-.time-col-work-order { width: 138px; }
-.time-col-hours { width: 83px; }
+.time-col-work-order { width: clamp(117px, calc(10vw - 27px), 160px); }
+.time-col-hours { width: 88px; }
 .time-col-reporting { width: 94px; }
 .time-col-assignment { width: 120px; }
 .time-col-status { width: 120px; }

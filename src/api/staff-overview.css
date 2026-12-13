@@ -85,6 +85,15 @@
 .mi-trend-readout b { font-size: 1.32rem; font-variant-numeric: tabular-nums; letter-spacing: -.025em; }
 .mi-trend-readout :is(span, small) { color: var(--mi-staff-label); }
 .mi-trend-delta { display: inline-flex; align-items: center; gap: 4px; }
+.mi-month-comparison p { color:var(--mi-staff-label);font-size:.875rem;line-height:1.5 }
+.nordic.secure-shell .mi-month-comparison button {
+  display:grid;grid-template-columns:1fr auto auto;align-items:center;gap:8px;text-align:start;
+  background:var(--mi-staff-panel);color:var(--mi-ink);padding:14px;margin:8px 0;
+  border:1px solid var(--mi-staff-border);border-radius:12px;font-size:.875rem;width:100%;
+}
+.mi-month-comparison progress { grid-column:1/-1;width:100%;height:9px;accent-color:var(--mi-staff-blue) }
+.mi-month-comparison button + button progress { accent-color:light-dark(#137b69,#79e0c0) }
+.nordic.secure-shell .mi-month-comparison button:is(:hover,:focus-visible) { border-color:var(--mi-staff-blue) }
 .mi-trend-plot { position: relative; }
 .mi-trend-lines { position: absolute; inset: 0 0 24px; width: 100%; height: calc(100% - 24px); overflow: visible; }
 .mi-trend-lines line { stroke: var(--mi-staff-border); vector-effect: non-scaling-stroke; }

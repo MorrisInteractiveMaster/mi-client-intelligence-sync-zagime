@@ -93,13 +93,15 @@ export async function reconcileInventory(store: ProjectStore, who: VerifiedIdent
   return store.db.runTransaction(async tx => {
     const { root, staff, meta } = await store.access(tx, tenant, who);
     if (!staff) throw Error("Forbidden");
-    const [binding, records, nodes, portfolio] = await Promise.all([
+    const [binding, records, nodes, portfolio, drafts] = await Promise.all([
       tx.get(timeRun(root, catalog)), tx.get(timeMappings(root, catalog)),
       tx.get(root.collection("projects").where("schemaVersion", "==", 2).limit(MAX_DELIVERY_PROJECTS + 1)),
       readPortfolio(tx, root),
+      tx.get(root.collection("projectDrafts").where("state","==","draft").limit(MAX_DELIVERY_PROJECTS + 1)
+        .select("tenantId", "projectId", "content.delivery.pendingTimeJobcodeId")),
     ]);
     if (binding.get("customerBound") !== true) throw Error("Forbidden");
-    if (nodes.size > MAX_DELIVERY_PROJECTS || records.size > timeCatalogLimit) throw Error("Reporting capacity exceeded");
+    if (drafts.size > MAX_DELIVERY_PROJECTS || nodes.size > MAX_DELIVERY_PROJECTS || records.size > timeCatalogLimit) throw Error("Reporting capacity exceeded");
     const hash = createHash("sha256");
     hash.update(JSON.stringify([tenant, account, catalog, meta.revision, binding.updateTime, portfolio.areas]));
     const projects = nodes.docs.map(doc => {
@@ -109,6 +111,13 @@ export async function reconcileInventory(store: ProjectStore, who: VerifiedIdent
       return p;
     });
     const byId = new Map(projects.map(p => [p.id, p]));
+    const pendingJobs = new Set<string>();
+    for (const doc of drafts.docs) {
+      if (doc.get("tenantId") !== tenant || doc.get("projectId") !== doc.id || !byId.has(doc.id)) throw Error("Forbidden");
+      hash.update(JSON.stringify([doc.id, doc.updateTime]));
+      const pending = doc.get("content.delivery.pendingTimeJobcodeId");
+      if (pending) pendingJobs.add(pending);
+    }
     const inventory = records.docs.map(doc => {
       const m = doc.data() as TimeMappingRecord;
       if (m.account !== account || m.catalog !== catalog || doc.id !== key(account, m.jobcodeId) ||
@@ -154,6 +163,16 @@ export async function reconcileInventory(store: ProjectStore, who: VerifiedIdent
       const impact = impacts.get(p.job)!;
       if (p.kind !== "project") {
         impact.eligible = 0; impact.eligibleSeconds = 0;
+      }
+      if (p.action && (pendingJobs.has(p.job) || drafts.docs.some(doc => doc.id === p.target))) {
+        delete p.action;
+        p.status = "Review required";
+        p.reason = "Review the pending project revision first. Publish or discard it before reconciling.";
+      }
+      if (p.target && inventory[i].scopeProjectId !== "time-" + key(account,p.job) &&
+          inventory[i].scopeProjectId !== p.target) {
+        delete p.action;
+        p.status = "Mapping conflict"; p.reason = "This source has a different historical reporting destination. Review it separately.";
       }
       if ((mappings[i].canReview && (states[i*2+1].get("recorded") ?? 0) !== impact.seconds) || impact.conflicts) {
         delete p.action;

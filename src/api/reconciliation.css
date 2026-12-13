@@ -37,6 +37,8 @@
 .rc-item .mi-mapping-detail{margin-top:10px}
 .nordic.secure-shell .rc-item :is(button,a),.nordic.secure-shell .rc-tags button{font-size:.82rem;min-height:38px}
 .rc-line a{display:inline-flex;align-items:center;gap:4px;color:var(--secure-brand)}
+.nordic.secure-shell .mi-management-dialog:has(.rc-change){width:min(640px, 94vw);max-width:94vw}
+.nordic.secure-shell .mi-management-dialog:has(.rc-change)>header{position:sticky;top:0;z-index:1;background:var(--mi-surface);padding-block:8px}
 .rc-change{padding:14px;background:#648eb015;border-radius:14px;margin-block:8px}
 .rc-review{display:grid;gap:4px;margin-top:8px}
 .nordic.secure-shell .rc-review strong{font-size:1rem}

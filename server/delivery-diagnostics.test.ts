@@ -16,6 +16,19 @@ test("compatibility diagnostics retain recorded time and identities across a pro
   ] });
   assert.equal(before.sourceIdentityDigest, after.sourceIdentityDigest);
   assert.equal(after.recordedSeconds, 3600);
+  assert.equal(after.automaticSeconds, null);
+  const enriched = { ...fixture, allocationHeads: [],
+    timeMappings: [{ ...fixture.timeMappings[0], reviewedAttribution:true,
+      sourceJob:{ name:"WO91-HLTH.2 – Advice", id:"123", active:true, missing:false }, aliases:["WO91.1 Advisory"] }],
+    automaticTimeAllocations:[{ sourceId:"entry", account:"fixture", jobcodeId:"123", projectId:"root", sourceRevision:"1", seconds:3600 }] };
+  const report = inspectDeliverySnapshot(enriched);
+  assert.equal(report.automaticSeconds,3600);
+  assert.equal(report.remainingSeconds,0);
+  assert.equal(report.catalogue[0].previousCode,"WO91.1");
+  assert.equal(report.catalogue[0].area,"health");
+  assert.equal(report.sourceIdentityDigest,before.sourceIdentityDigest);
+  assert.equal(inspectDeliverySnapshot({...enriched,allocationHeads:fixture.allocationHeads}).remainingSeconds,2400);
+  assert.throws(() => inspectDeliverySnapshot({...enriched,automaticTimeAllocations:enriched.automaticTimeAllocations.concat(enriched.automaticTimeAllocations)}), /classification/);
   assert.equal(after.unallocatedSeconds, 2400);
   assert.throws(() => inspectDeliverySnapshot({ ...fixture, rawTime: [
     { record: { ...fixture.rawTime[0].record, seconds: 1100 } },
