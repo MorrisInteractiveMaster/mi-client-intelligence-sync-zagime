@@ -1,5 +1,5 @@
 import { FieldPath, type DocumentData, type DocumentReference, type DocumentSnapshot, type Transaction } from "firebase-admin/firestore";
-import { canSelectTimeForBulk, sourceMappingLabels, sourceStatus, sourceStatuses, type PageQuery, type SourceFilters, type SourceHours, type SourceHoursGroup, type SourceSummary, type StaffSource } from "../src/api/types";
+import { canSelectTimeForBulk, sourceMappingLabels, sourceQueues, sourceStatus, sourceStatuses, type PageQuery, type SourceFilters, type SourceHours, type SourceHoursGroup, type SourceQueue, type SourceSummary, type StaffSource } from "../src/api/types";
 import { calendarDate } from "../src/projects/delivery";
 import { timeBucket, timeEntrySortFields, timeSortOrders, timeWindow, type TimeGrouping, type TimeWindow } from "../src/projects/time-history";
 import { compareValues, directions } from "../src/projects/sort";
@@ -16,7 +16,7 @@ import { automaticTimeRef } from "./automatic-time";
 // explicitly rather than presenting truncated matches as complete.
 export const sourceMonthLimit = 5000;
 export const sourceHistoryLimit = 12000;
-export const sourceFilterKeys = ["search", "workOrder", "consultant", "consultants", "provenance", "selection", "area", "project", "parent", "mapping", "from", "through", "status",
+export const sourceFilterKeys = ["search", "queue", "workOrder", "consultant", "consultants", "provenance", "selection", "area", "project", "parent", "mapping", "from", "through", "status",
   "period", "start", "end", "order", "group", "entry", "sort", "direction"] as const;
 const filterId = /^[A-Za-z0-9_-]{1,128}$/;
 const normalized = (text: string) => text.normalize("NFKC").trim().toLowerCase();
@@ -27,6 +27,7 @@ export function sourceFilters(query: PageQuery) {
   for (const value of [f.workOrder, f.consultant, f.area, f.project, f.parent, f.entry]) {
     if (value !== undefined && !filterId.test(value)) throw Error("Invalid source filter");
   }
+  if (f.queue !== undefined && !Object.hasOwn(sourceQueues, f.queue)) throw Error("Invalid source queue");
   if (f.mapping !== undefined && !Object.hasOwn(sourceMappingLabels, f.mapping)) throw Error("Invalid mapping filter");
   if (f.consultants !== undefined) {
     const ids = f.consultants.split(",");
@@ -82,6 +83,9 @@ function addGroup(groups: Map<string | null, SourceHoursGroup>, id: string | nul
 }
 function summarize(rows: StaffSource[], filters: SourceFilters & { search: string }, projects: Map<string, SourceNames>, period: TimeWindow) {
   const counts: SourceSummary["counts"] = { total: 0, allocated: 0, partial: 0, unallocated: 0, review: 0, deleted: 0, remaining: 0 };
+  const queues: Record<SourceQueue, number> = {
+    exceptions: 0, remaining: 0, mapping: 0, corrections: 0, automatic: 0, all: 0,
+  };
   const workOrders = new Map<string, string>();
   const consultants = new Map<string, string>();
   const consultantProfiles = new Map<string, { id: number; name: string }>();
@@ -116,11 +120,28 @@ function summarize(rows: StaffSource[], filters: SourceFilters & { search: strin
       row.annotations?.parentId && projects.get(row.annotations.parentId)?.title, ...row.portions.map(p => projects.get(p.projectId)?.title)];
     if (filters.search && !searchable.some(value => value && normalized(value).includes(filters.search))) continue;
     const status = sourceStatus(row);
+    // Independent queues can overlap. Their union contains each source exactly
+    // once. Apply before sorting, export, selection and cursor pagination.
+    const remaining = !row.deleted && !row.automaticClassification && row.unallocatedSeconds > 0;
+    const mapping = !row.deleted && row.mappingStatus !== "parent" && row.mappingStatus !== "delivery";
+    const corrections = row.needsReview === true || (!row.deleted && row.conflict);
+    const automatic = Boolean(row.automaticClassification);
+    const inQueue = { all: true, remaining, mapping, corrections, automatic,
+      exceptions: remaining || mapping || corrections || automatic };
+    const matchesStatus = !filters.status || (filters.status === "queue" ? remaining : status === filters.status);
+    if (matchesStatus) {
+      queues.all++;
+      if (remaining) queues.remaining++;
+      if (mapping) queues.mapping++;
+      if (corrections) queues.corrections++;
+      if (automatic) queues.automatic++;
+      if (inQueue.exceptions) queues.exceptions++;
+    }
+    if (!inQueue[filters.queue ?? "all"]) continue;
     counts.total++;
     counts[status]++;
-    const remaining = !row.deleted && !row.automaticClassification && row.unallocatedSeconds > 0;
     if (remaining) counts.remaining++;
-    if (filters.status && (filters.status === "queue" ? !remaining : status !== filters.status)) continue;
+    if (!matchesStatus) continue;
     if (filters.selection === "bulk" && !canSelectTimeForBulk(row)) continue;
     if (filters.selection === "automatic" && (!row.automaticClassification || row.automaticClassification.projectId !== filters.project)) continue;
     matches.push(row);
@@ -160,7 +181,7 @@ function summarize(rows: StaffSource[], filters: SourceFilters & { search: strin
   const options = (values: Map<string, string>) => [...values].map(([id, label]) => ({ id, label })).sort((a, b) => a.label.localeCompare(b.label) || a.id.localeCompare(b.id));
   const breakdown = (groups: Map<string | null, SourceHoursGroup>) => [...groups.values()]
     .sort((a, b) => b.recordedSeconds - a.recordedSeconds || a.label.localeCompare(b.label) || (a.id ?? "").localeCompare(b.id ?? ""));
-  const summary: SourceSummary = { monthTotal: rows.length, matched: matches.length, counts, period,
+  const summary: SourceSummary = { queues, monthTotal: rows.length, matched: matches.length, counts, period,
     visibleColumns: { consultant: matches.some(row => Boolean(row.consultantName)), notes: matches.some(row => Boolean(row.description)) },
     workOrders: options(workOrders), consultants: options(consultants).map(item => {
       const profile = consultantProfiles.get(item.id);
@@ -270,10 +291,10 @@ export async function readSourcePage(tx: Transaction, root: DocumentReference, s
       : mapping.account !== data.sourceCompanyId || mapping.jobcodeId !== row.sourceWorkOrderId ||
         mapping.scopeProjectId && mapping.scopeProjectId !== data.scopeProjectId ? "conflict"
       : mapping.sourceJob?.missing || mapping.sourceJob?.active === false || row.needsReview ? "review"
-      : mapping.catalog && mapping.projectId === data.scopeProjectId && mapping.projectId === "time-" + key(mapping.account, mapping.jobcodeId) ? "pending"
+      : !mapping.reviewedAttribution && mapping.catalog && mapping.projectId === data.scopeProjectId && mapping.projectId === "time-" + key(mapping.account, mapping.jobcodeId) ? "pending"
       : destination?.kind === "engagement" ? "parent"
       : destination?.kind === "project" && destination.parentId && destination.areaId ? "delivery" : "review";
-    if (!head && !row.deleted && classification?.provenance === "reviewed-quickbooks-time-mapping" &&
+    if (!head && !row.deleted && !classification?.retired && classification?.provenance === "reviewed-quickbooks-time-mapping" &&
       classification.projectId === reportingProjectId && classification.account === data.sourceCompanyId &&
       classification.jobcodeId === row.sourceWorkOrderId && classification.sourceRevision === row.sourceRevision &&
       classification.seconds === row.seconds) {

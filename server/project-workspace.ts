@@ -1,3 +1,4 @@
+import { observePublication, publishedActivity } from "./published-activity";
 import { clientDisplayName } from "../src/config/client-identity";
 import { reportingTimeMonth } from "../src/projects/time-history";
 import { readSourcePage } from "./source-page";
@@ -198,7 +199,8 @@ export class ProjectStore {
             };
             // A key from an intentionally removed project must never report
             // a successful creation or bring the deleted record back.
-            if (!(await tx.get(a.root.collection("projects").doc(safeId(result.id)))).exists)
+            const existing = await tx.get(a.root.collection("projects").doc(safeId(result.id)));
+            if (existing.get("schemaVersion") !== 2 || existing.get("id") !== result.id || existing.get("tenantId") !== tenant)
               throw Error("Revision conflict");
             return result;
           }
@@ -209,7 +211,7 @@ export class ProjectStore {
         if (
           options.id &&
           (!prior?.exists ||
-            prior.data()!.schemaVersion !== 2 ||
+            prior.data()!.schemaVersion !== 2 || prior.get("timeAnchorOnly") === true ||
             prior.data()!.tenantId !== tenant ||
             prior.data()!.id !== options.id)
         )
@@ -281,9 +283,16 @@ export class ProjectStore {
           const jobs = delivery?.workOrderIds;
           const pendingJob = delivery?.pendingTimeJobcodeId;
           if (pendingJob && pendingJob !== old?.delivery?.pendingTimeJobcodeId) {
-            const candidates = await tx.get(a.root.collection("timeMappings").where("jobcodeId", "==", pendingJob).limit(100));
-            if (!candidates.docs.some(doc => doc.get("catalog") && doc.get("sourceJob.active") === true &&
-              doc.get("sourceJob.missing") === false && doc.get("reviewedAttribution") !== true))
+            const [candidates, pending, pendingEdits] = await Promise.all([
+              tx.get(a.root.collection("timeMappings").where("jobcodeId", "==", pendingJob).limit(2)),
+              tx.get(a.root.collection("projects").where("delivery.pendingTimeJobcodeId", "==", pendingJob).limit(2)),
+              tx.get(a.root.collection("projectDrafts").where("content.delivery.pendingTimeJobcodeId", "==", pendingJob).limit(2)),
+            ]);
+            const candidate = candidates.docs[0];
+            if (candidates.size !== 1 || [...pending.docs, ...pendingEdits.docs].some(doc => doc.id !== id) ||
+                !candidate.get("catalog") || candidate.get("sourceJob.active") !== true ||
+                candidate.get("sourceJob.missing") !== false || candidate.get("reviewedAttribution") === true ||
+                candidate.get("projectId") !== "time-" + candidate.id || candidate.get("scopeProjectId") !== candidate.get("projectId"))
               throw Error("Invalid work order selection");
           }
           if (!old && delivery?.structure === 3 && jobs?.length) throw Error("Invalid work order selection");
@@ -370,6 +379,7 @@ export class ProjectStore {
         tx.set(viewRef, {
           ...projectView(p, view?.data()?.lifetimeSeconds ?? 0),
           ...approvedProjectContent(p, false),
+          ...observePublication(p, view?.get("publishedActivity"), now),
         });
         if (options.draftAction === "publish" || options.publishOnSave && pending)
           tx.set(pendingRef, { ...draftRecord, state: "published" });
@@ -489,7 +499,7 @@ export class ProjectStore {
       const visible = views.filter(
         (v) =>
           v.exists &&
-          v.data()!.schemaVersion === 2 &&
+          v.data()!.schemaVersion === 2 && v.get("timeAnchorOnly") !== true &&
           (v.data()!.published === true || preview?.mode === "draft"),
       );
       if (
@@ -567,6 +577,7 @@ export class ProjectStore {
       const portfolio = publishedPortfolio(config, projects, month, history, delivery);
       const placements = new Map(portfolio.placements.map(placement => [placement.id, placement]));
       const caps = capRollup(projects.map(project => ({ ...project, delivery: delivery.get(project.id) })));
+      const historyById = new Map(visible.map(doc => [doc.id, publishedActivity(doc.get("publishedActivity"))]));
       const hierarchy: NonNullable<ProjectReport["hierarchy"]> = Object.create(null);
       for (const project of projectDetails) {
         if (!project) continue;
@@ -581,7 +592,9 @@ export class ProjectStore {
         const cap = caps.get(project.id)!;
         const summary = measureDelivery({ ...publishedView, milestones: project.milestones?.filter(m => m.visible), delivery: settings },
           cap, reginaDate);
+        const activity = historyById.get(project.id);
         hierarchy[project.id] = {
+          ...(settings.kind === "project" && activity?.length && { publishedActivity: activity }),
           ...(settings.blocker?.message ? { blocker: { active: settings.blocker.active, message: settings.blocker.message,
             ...(settings.blocker.resolvedOn && { resolvedOn: settings.blocker.resolvedOn }) } } : {}),
           // Unversioned engagement roots can still be parents of new delivery projects.
@@ -718,8 +731,9 @@ export class ProjectStore {
             : q.startAfter(position, after);
       const snapshot = await tx.get(q.limit(query.limit + 1));
       const scanned = snapshot.docs.slice(0, query.limit);
+      const operational = resource === "projects" ? scanned.filter(doc => doc.get("timeAnchorOnly") !== true) : scanned;
       const docs = search
-        ? scanned.filter((d) => {
+        ? operational.filter((d) => {
             const p = d.data();
             return [d.id, p.name, p.workOrderReference].some(
               (field) =>
@@ -727,7 +741,7 @@ export class ProjectStore {
                 field.normalize("NFKC").toLowerCase().includes(search),
             );
           })
-        : scanned;
+        : operational;
       const out: ProjectPage = {
         revision: a.meta.revision,
         ...(snapshot.size > query.limit

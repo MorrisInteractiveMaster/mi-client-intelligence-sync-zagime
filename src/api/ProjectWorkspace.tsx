@@ -41,7 +41,7 @@ import { staffPulseStatus } from "./staff-overview-metrics";
 import { ReportingPeriod } from "./ReportingPeriod";
 import { WorkspaceBanner } from "./WorkspaceToolbar";
 import { WorkspaceNavigation, type WorkspaceGroup } from "./WorkspaceNavigation";
-import { ReceiptText } from "lucide-react";
+import { ReceiptText, Trash2 } from "lucide-react";
 import { Invoices, useInvoices, invoiceNavNotice } from "./Invoices";
 import { invoiceProjectScope, ProjectInvoices } from "./ProjectInvoices";
 import { DepartmentWorkspace } from "./DepartmentWorkspace";
@@ -162,7 +162,7 @@ export function ProjectStaffWorkspace({
   const treeView = location.get("staff-layout") === "tree";
   const statusFilter = location.get("project-filter") || "all";
   const pulseFilter = statusFilter.startsWith("pulse-") ? statusFilter.slice(6) : undefined;
-  const matchesStatus = (p: StaffProjectSummary) => statusFilter === "all" ||
+  const matchesStatus = (p: StaffProjectSummary) => statusFilter === "all" || statusFilter === "drafts" && (!p.published || Boolean(p.draft)) ||
     (pulseFilter ? p.delivery?.kind !== "service-area" && staffPulseStatus(p, today()) === pulseFilter
       : statusFilter === "closed" ? p.status === "closed" || p.status === "cancelled" : p.status === statusFilter);
   const allProjects = catalog ?? page.projects ?? [];
@@ -219,7 +219,7 @@ export function ProjectStaffWorkspace({
     portalNavigate({ "staff-project-sort": sort.key, "staff-project-direction": sort.direction });
   };
   const normalizedSearch = search.trim().normalize("NFKC").toLowerCase();
-  const filteredProjects = ((staffSort || (parentFilter || pulseFilter) && !search) && catalog ? catalog : page.projects ?? [])
+  const filteredProjects = ((staffSort || (parentFilter || pulseFilter || statusFilter === "drafts") && !search) && catalog ? catalog : page.projects ?? [])
     .filter(project => matchesStatus(project) && matchesParent(project) &&
       (!staffSort || [project.id, project.name, project.workOrderReference].some(value => value?.normalize("NFKC").toLowerCase().includes(normalizedSearch))));
   if (staffSort) {
@@ -396,9 +396,10 @@ export function ProjectStaffWorkspace({
   function reviewDeletion(id: string) {
     if (permit()) setDeletion(id);
   }
-  function deleteAction(id: string) {
-    return workspace.platformAdmin && <button type="button" className="secure-secondary" disabled={busy}
-      onClick={() => reviewDeletion(id)}>Delete project</button>;
+  function deleteAction(id: string, name?: string) {
+    return workspace.platformAdmin && <button type="button" className="secure-secondary mi-review-deletion" disabled={busy}
+      aria-haspopup="dialog" aria-label={name ? "Delete project " + name : undefined}
+      onClick={() => reviewDeletion(id)}><Trash2 size={15} aria-hidden="true" /> Delete project</button>;
   }
   async function perform(work: () => Promise<void>) {
     if (lock.current) return;
@@ -549,9 +550,9 @@ export function ProjectStaffWorkspace({
   const content = <>
     {area !== "hours" && area !== "invoices" && area !== "preview" && <WorkspaceBanner title={pageTitle} headingId="staff-page-title" headingRef={areaHeading}
       eyebrow={area === "overview" ? workspace.tenant.name : "Morris workspace"}
-      description={area === "projects" && editorRoute === "new" ? "Set up a parent or delivery project in five steps." :
+      description={area === "projects" && editorRoute === "new" ? "Set up a parent or delivery project." :
         area === "projects" && !editorRoute ? "Manage delivery, plans and what the client can see." : undefined}
-      actions={overviewActions || projectActions || configurationAction}
+      actions={overviewActions || projectActions || configurationAction || (area === "projects" && editing && editing !== "new" && deleteAction(editing.id))}
       period={showPeriod && <ReportingPeriod month={month} availableMonths={overviewTrend?.hours.byPeriod.map(row => row.label)}
       latestMonth={overviewTrend?.hours.byPeriod.at(-1)?.label}
       onMonth={value => { if (permit()) portalNavigate({ month: value, period: null }); }}
@@ -595,7 +596,8 @@ export function ProjectStaffWorkspace({
             setDraftSearch("");
             portalNavigate({ staff: "projects", editor: null, q: null, "project-filter": "pulse-" + status, "project-parent": null, engagements: null, engagement: null, "service-area": null });
           }}
-          onTime={() => openTimeScope()} onReviewTime={() => openTimeScope({ "time-status": "review" })}
+          month={month} portfolio={portfolio} onQueue={value => openTimeScope({ "time-queue": value })}
+          onTime={() => openTimeScope({ "time-queue": "all" })} onReviewTime={() => openTimeScope({ "time-status": "review" })}
           onHealth={() => { if (permit()) portalNavigate({ staff: "health", "budget-filter": "over" }); }} onMix={(kind, id) => openTimeScope({ [kind]: id })} />
       </>}
       {catalogError && <p role="alert" className="secure-message secure-error">{catalogError} <button type="button" className="secure-secondary" onClick={() => setEpoch(value => value + 1)}>Reload workspace lists</button></p>}
@@ -608,6 +610,7 @@ export function ProjectStaffWorkspace({
         <PlatformLink className="exec-text-button" href={periodHref(staffPath("projects"), month)} beforeNavigate={permit}>Browse all projects</PlatformLink>
       </p>}
       {area === "management" && <ProjectManagement client={client} tenant={tenant} selected={managed}
+        deletionAction={managed && deleteAction(managed)}
         projects={allProjects} areas={portfolio?.areas} canPublish={workspace.canPublish === true} onDirty={setManagementDirty} onDenied={onDenied}
         onSelect={id => { if (permit()) portalNavigate({ staff: "management", managed: id ?? null }); }}
         onSetup={id => { if (permit()) portalNavigate({ staff: "projects", managed: null, editor: id }); }}
@@ -615,7 +618,6 @@ export function ProjectStaffWorkspace({
       {area === "management" && managed && allProjects.some(project => project.id === managed) && <ProjectInvoices
         client={client} tenant={tenant} staff view={invoiceModel.view}
         scope={invoiceProjectScope(managed, allProjects.map(project => ({ id: project.id, parentId: project.delivery?.parentId })))} />}
-      {area === "management" && managed && deleteAction(managed)}
       {area === "directory" && <DeliveryDirectory client={client} tenant={tenant} portfolio={portfolio} revision={page.revision} onSaved={() => setEpoch(value => value + 1)} onDenied={onDenied} />}
       {area === "directory" && <div className="mi-related-settings"><button type="button" className="secure-secondary" onClick={() => openConfiguration("directory")}>Manage directory records</button></div>}
       {area === "departments" && <DepartmentWorkspace portfolio={portfolio} projects={allProjects} selected={department}
@@ -651,7 +653,7 @@ export function ProjectStaffWorkspace({
           <button type="button" className="secure-secondary" onClick={() => setEpoch(value => value + 1)}>Retry project setup</button>
         </div>}
         {editing === "new" && awaitInvoiceSource ? <p role="status">Opening QuickBooks project details…</p> :
-        <ProjectCreation key={editing === "new" ? "new" : editing.id + ":" + editingDetail?.revision} discovered={wizardTime?.mappings}
+        <ProjectCreation key={editing === "new" ? "new" : editing.id + ":" + editingDetail?.revision} discovered={wizardTime?.mappings} codes={wizardTime?.departmentCodes}
           project={editing === "new" ? undefined : editing} projects={allProjects} portfolio={portfolio}
           fromTime={editing === "new" && timeReturn ? { parent: location.get("time-parent-project") ?? "", area: location.get("time-department") ?? "" } : undefined}
           initialName={editing === "new" ? invoiceSource?.name.slice(0, 160) : undefined}
@@ -692,7 +694,6 @@ export function ProjectStaffWorkspace({
             }
           })} />}
         {editing !== "new" && <div className="secure-actions creation-related" aria-label="Project actions">
-          {deleteAction(editing.id)}
           <button type="button" className="secure-secondary" disabled={busy}
             onClick={() => { if (permit()) portalNavigate({ staff: "management", managed: editing.id, editor: null }); }}>Manage delivery progress</button>
           {editing.published && editingDetail && editingDraft && <>
@@ -708,7 +709,7 @@ export function ProjectStaffWorkspace({
       <section hidden={area !== "projects" || Boolean(editorRoute)} aria-labelledby="staff-page-title">
         {nativeWorkspace && <div className="project-list-controls">
           <label>Project status<select value={statusFilter} onChange={event => portalNavigate({ "project-filter": event.target.value === "all" ? null : event.target.value })}>
-            <option value="all">All projects</option><option value="active">Active projects</option><option value="completed">Completed</option>
+            <option value="all">All projects</option><option value="drafts">Drafts for review</option><option value="active">Active projects</option><option value="completed">Completed</option>
             <option value="paused">On hold</option><option value="closed">Closed or cancelled</option>
             <option value="pulse-active">In progress</option><option value="pulse-upcoming">Upcoming</option><option value="pulse-completed">Completed delivery</option>
             <option value="pulse-blocked">Blocked</option><option value="pulse-other">Other statuses</option></select></label>
@@ -798,7 +799,7 @@ export function ProjectStaffWorkspace({
             onClick={() => { if (!editorDirty || window.confirm("Discard the unsaved project changes?")) portalNavigate({ staff: "projects", editor: p.id }); }}>{p.name}</button></th>
             <td>{projectStatus[p.status]}</td><td>{p.published ? (p.draft ? "Published · Draft changes" : "Published") : "Unpublished"}</td><td>{reportHours(p.seconds)} h</td><td>{p.workOrderReference || "—"}</td>
             <td><div className="secure-actions">
-              {deleteAction(p.id)}
+              {deleteAction(p.id, p.name)}
               {p.published && nativeWorkspace && <PlatformLink href={periodHref(clientBase + "/projects/" + p.id, month)}>View Published</PlatformLink>}
               {p.draft ? <button type="button" className="secure-secondary" disabled={busy || editorDirty}
                 onClick={() => openDeliveryProject(p.id)}>Review changes</button> :
@@ -847,7 +848,7 @@ export function ProjectStaffWorkspace({
                 </div>
               </dl>
               <div className="secure-actions">
-                {deleteAction(p.id)}
+                {deleteAction(p.id, p.name)}
                 <a
                   href="#project-time-hours"
                   aria-label={`View hours for ${p.name}`}
@@ -1031,7 +1032,14 @@ export function ProjectStaffWorkspace({
           setDeletion(undefined);
           setEditorDirty(false);
           setManagementDirty(false);
-          portalNavigate({ staff: "projects", editor: null, managed: null });
+          setEditorSnapshot(undefined);
+          setOrganizing(undefined);
+          setSelectedProject(undefined);
+          setCatalog(undefined);
+          setPublicationReview(false);
+          invoiceModel.reload();
+          portalNavigate({ staff: "projects", editor: null, managed: null, "project-parent": null,
+            engagement: null, "staff-preview": null }, true);
           setEpoch(value => value + 1);
           setNotice("Project permanently deleted.");
         }} />}

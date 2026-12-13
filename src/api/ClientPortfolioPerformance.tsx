@@ -20,20 +20,17 @@ function Comparison({ label, count, total, onOpen }: { label: string; count: num
 }
 
 export function CompletionPerformance({ delivery, onLink }: { delivery: Delivery; onLink: OpenClientView }) {
-  return <div className="mi-v4-analytics-grid">
-    <section className="mi-exec-panel" aria-label="Project completion distribution">
+  return <section className="mi-exec-panel" aria-label="Project completion distribution">
       <div className="mi-exec-heading"><div><h3>Work completion</h3><p>Measured assessments across approved delivery projects <ContextHelp label="Explain work completion">These bands count approved assessments of delivered work. Hours and budget utilization are separate. Choose a band to see the matching projects.</ContextHelp></p></div></div>
       <div className="mi-v4-comparisons">{completionBands.map(([key, label]) => <Comparison key={key} label={label} total={delivery.counts.all}
         count={delivery.projects.filter(row => completionBand(row.completion) === key).length}
         onOpen={() => onLink("projects", undefined, "all", { completion: key })} />)}</div>
-    </section>
-    <CompletionTimeline delivery={delivery} onLink={onLink} />
-  </div>;
+    </section>;
 }
 
 const calendarLabel = new Intl.DateTimeFormat("en-CA", { month: "short", timeZone: "UTC" });
 
-function CompletionTimeline({ delivery, onLink }: { delivery: Delivery; onLink: OpenClientView }) {
+export function CompletionTimeline({ delivery, onLink }: { delivery: Delivery; onLink: OpenClientView }) {
   const [yearsBack, setYearsBack] = useState(0);
   const [inspected, inspect] = useState<string>();
   const date = today();
@@ -115,7 +112,7 @@ export function ParentPerformance({ delivery, onLink }: { delivery: Delivery; on
   const max = Math.max(1, ...delivery.parentRows.map(row => row.counts.all));
   return <section className="mi-exec-panel" aria-label="Parent projects">
     <div className="mi-exec-heading"><div><h3>Parent projects</h3><p>Compare delivery counts and measured completion</p></div>
-      <button type="button" className="exec-text-button" onClick={() => onLink("engagements")}>View engagements <ArrowUpRight size={14} aria-hidden="true" /></button></div>
+      <button type="button" className="exec-text-button" onClick={() => onLink("engagements")}>Browse parent projects <ArrowUpRight size={14} aria-hidden="true" /></button></div>
     {delivery.parentRows.length ? <div className="mi-v4-parent-list">{delivery.parentRows.map(row => {
       const assessments = row.projects.flatMap(item => item.completion === undefined ? [] : [item.completion]);
       const average = assessments.length ? percentText(assessments.reduce((sum, value) => sum + value, 0) / assessments.length) : "Not assessed";

@@ -1,3 +1,5 @@
+import { setBaselineDirectory } from "./workspace-baseline";
+import { verifyReconciliation } from "./reconciliation-browser";
 import { TimeClient } from "../server/time-client";
 import { TimeSync } from "../server/time-sync";
 import test from "node:test";
@@ -19,7 +21,9 @@ import { approvedProjectContent, projectView, type Project } from "../src/projec
 import { newPortfolio, type Portfolio } from "../src/projects/portfolio";
 import { portfolioRef } from "../server/portfolio";
 import { clientBase, clientPath, controlSections, staffPath, staffSegments, type StaffSection } from "../src/api/platform-routes";
+import { verifyClientInsights } from "./client-insight-browser";
 import { auditViewport } from "./viewport-audit";
+import { verifyProjectDeletion } from "./project-deletion-browser";
 import { otherContacts } from "../src/projects/other-contacts";
 
 test("native portal URLs keep authenticated roles, approved reporting, editable settings and chapter links across reload and history", { timeout: 420000 }, async () => {
@@ -65,7 +69,7 @@ test("native portal URLs keep authenticated roles, approved reporting, editable 
   batch.update(root, { portalSettings: { clientLabel: "", presentationTitle: "November Board Briefing", ownerPublishes: true } });
   await batch.commit();
 
-  await build({
+  for (const source of [process.cwd(), ...(process.env.MI_INVOICE_BASELINE_ROOT ? [process.env.MI_INVOICE_BASELINE_ROOT] : [])]) await build({
     stdin: {
       contents: `import React, {useState} from "react"; import {createRoot} from "react-dom/client";
         import {PlatformApplication} from "./src/api/PlatformApplication"; import {SecuredApiClient} from "./src/api/client";
@@ -86,9 +90,9 @@ test("native portal URLs keep authenticated roles, approved reporting, editable 
         }
         client.call("${tenant}", "workspace").then(workspace=>createRoot(document.getElementById("root")).render(<Portal workspace={workspace}/>))
           .catch(()=>{document.getElementById("root").textContent="Workspace unavailable."});`,
-      loader: "jsx", resolveDir: process.cwd(),
+      loader: "jsx", resolveDir: source,
     },
-    bundle: true, outfile: join(directory, "platform.js"), minify: true, jsx: "automatic",
+    bundle: true, outfile: join(directory, source === process.cwd() ? "platform.js" : "before.js"), minify: true, jsx: "automatic",
     define: { "process.env.NODE_ENV": '"production"', "import.meta.env": '{"BASE_URL":"/"}' },
     external: ["/branding/*"], loader: { ".woff2": "file", ".woff": "file" },
   });
@@ -132,6 +136,7 @@ test("native portal URLs keep authenticated roles, approved reporting, editable 
   await once(server, "listening");
   const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
   options.allowedOrigin = origin;
+  setBaselineDirectory(directory);
   const evidence = resolve("test-results/platform-routes-browser");
   await mkdir(evidence, { recursive: true });
   let mainBrowser: Browser | undefined;
@@ -603,6 +608,7 @@ test("native portal URLs keep authenticated roles, approved reporting, editable 
     });
     await auditNativeRoutes(mainBrowser);
     const admin = await session(mainBrowser, "owner");
+    await verifyProjectDeletion(admin.page, root, backendProject, route, evidence);
     await admin.page.goto(route("/"));
     await admin.page.getByRole("heading", { name: "Morris Interactive", exact: true }).waitFor();
     await admin.page.getByRole("link", { name: /Open Morris Workspace/ }).waitFor();
@@ -1027,7 +1033,7 @@ test("native portal URLs keep authenticated roles, approved reporting, editable 
     await client.page.emulateMedia({ media: "print" });
     const printable = client.page.locator(".platform-print-deck");
     await printable.waitFor({ state: "visible" });
-    assert.equal(await printable.getByRole("heading", { level: 2 }).count(), 10);
+    assert.equal(await printable.getByRole("heading", { level: 2 }).count(), 12);
     assert.equal(await printable.getByText(/Private staff status|Synthetic planning project/).count(), 0);
     await client.page.emulateMedia({ media: "screen" });
     await client.context.close();
@@ -1183,6 +1189,7 @@ test("native portal URLs keep authenticated roles, approved reporting, editable 
     const report = await clientReport.json();
     assert.equal(report.projects.find((project: { id: string }) => project.id === projectId).description, approvedDescription);
     assert.equal(report.hierarchy[projectId].start, backendProject.delivery!.start);
+    assert.deepEqual(report.hierarchy[projectId].publishedActivity, [{ month, active: false }], "the published on-hold observation is projected");
     assert.doesNotMatch(JSON.stringify(report), /Private staff status discussion/);
     await publisher.context.close();
 
@@ -1246,6 +1253,12 @@ test("native portal URLs keep authenticated roles, approved reporting, editable 
     }
 
     await verifyExplorerScale();
+    const reconciliation = await session(mainBrowser, "owner");
+    try { await verifyReconciliation(reconciliation.page, root, route, evidence); }
+    finally { await reconciliation.context.close(); }
+    const briefing = await session(mainBrowser, "client");
+    try { await verifyClientInsights(briefing.page, root, origin, backendProject, evidence); }
+    finally { await briefing.context.close(); }
   } finally {
     await mainBrowser?.close();
     server.close();

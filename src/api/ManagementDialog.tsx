@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, type ReactNode } from "react";
 import { X } from "lucide-react";
 
-export function ManagementDialog({ title, close, children }: { title: string; close: () => void; children: ReactNode }) {
+export function ManagementDialog({ title, close, children, busy = false }: { title: string; close: () => void; children: ReactNode; busy?: boolean }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const id = useId();
   useEffect(() => {
@@ -15,6 +15,7 @@ export function ManagementDialog({ title, close, children }: { title: string; cl
     };
   }, []);
   function dismiss() {
+    if (busy) return;
     dialog.current?.close();
     close();
   }
@@ -24,7 +25,7 @@ export function ManagementDialog({ title, close, children }: { title: string; cl
       event.preventDefault();
       dismiss();
     }}>
-    <header><h3 id={id}>{title}</h3><button type="button" className="secure-secondary" onClick={dismiss} aria-label="Close dialog"><X size={19} /></button></header>
+    <header><h3 id={id}>{title}</h3><button type="button" className="secure-secondary" onClick={dismiss} disabled={busy} aria-label="Close dialog"><X size={19} /></button></header>
     {children}
   </dialog>;
 }

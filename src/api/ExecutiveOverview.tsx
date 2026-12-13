@@ -1,19 +1,23 @@
 import { ArrowUpRight, CalendarClock, CircleAlert, ClipboardCheck, FolderKanban } from "lucide-react";
+import { useMemo, type ReactNode } from "react";
+import { deliveryInsights } from "./executive-insights";
+import { DecisionQueue, PortfolioLeaders, Momentum, UpcomingActivities } from "./DeliveryBriefing";
 import type { ProjectReport } from "../projects/model";
 import { clientDelivery, publishedMonthlyCap, type ProjectFilter } from "./client-delivery";
-import { CompletionPerformance, MilestonePerformance, ParentPerformance } from "./ClientPortfolioPerformance";
+import { CompletionPerformance, CompletionTimeline, MilestonePerformance, ParentPerformance } from "./ClientPortfolioPerformance";
 import { ProgressArc, StatusComposition } from "./ClientCockpitVisuals";
 import { DepartmentAnalytics, EffortToggle, MonthlyEffort, UpcomingDeadlines, type EffortUnit, type OpenClientView } from "./ClientIntelligence";
 import { ContextHelp } from "./ContextHelp";
 import { ProjectPortfolioDistribution } from "./ProjectPortfolioDistribution";
 import { DotChart, type ChartKind } from "./DotAnalytics";
 import { metricPercent, percentText } from "./insight-metrics";
-import { reportDay, reportHours, reportMonth, reportTimestamp, today } from "./dashboard-format";
+import { reportHours, reportMonth, reportTimestamp, today } from "./dashboard-format";
 
 type Delivery = ReturnType<typeof clientDelivery>;
 
-export function ExecutiveOverview({ report, delivery, onLink, onChart, platform, draft, effortUnit, onEffortUnit }: {
+export function ExecutiveOverview({ report, delivery, onLink, onChart, platform, draft, effortUnit, onEffortUnit, finance }: {
   report: ProjectReport;
+  finance?: ReactNode;
   delivery: Delivery;
   onLink: OpenClientView;
   onChart: (kind: ChartKind, trigger: HTMLButtonElement) => void;
@@ -28,9 +32,8 @@ export function ExecutiveOverview({ report, delivery, onLink, onChart, platform,
   const monthlyCap = publishedMonthlyCap(delivery);
   const historical = report.month !== (report.reportingThroughMonth ?? today().slice(0, 7));
   const utilization = metricPercent(monthlyCap.used, monthlyCap.cap);
-  const displayDate = today();
-  const milestones = projects.flatMap(p => (p.milestones ?? []).filter(m => !m.completed && m.status !== "waived" && m.date >= displayDate)
-    .map(m => ({ ...m, project: p.name, projectId: p.id }))).sort((a, b) => a.date.localeCompare(b.date));
+  const asOf = today();
+  const insights = useMemo(() => deliveryInsights(delivery.projects, report.month, asOf), [delivery, report.month, asOf]);
   const signals = [
     { label: "Approved projects", value: counts.all, icon: FolderKanban, filter: "all", tone: "active" },
     { label: "In progress", value: counts.active, icon: FolderKanban, filter: "active", tone: "active" },
@@ -43,7 +46,7 @@ export function ExecutiveOverview({ report, delivery, onLink, onChart, platform,
   const signalHelp = {
     all: "Counts client-authorized published delivery projects. Parent project containers are excluded.",
     active: "Counts approved projects in progress whose published schedule has started, when a start is available.",
-    upcoming: "Counts approved planned projects and projects with a verified start still ahead.",
+    upcoming: "Counts approved projects with a verified start still ahead.",
     completed: "Counts projects with completed delivery status. A 100% work assessment is a separate measure.",
     stalled: "Counts approved projects with an active blocker or an overdue published deadline or milestone.",
     "due-soon": "Counts current projects with a published deadline in the next 14 days, using the Regina calendar.",
@@ -53,46 +56,48 @@ export function ExecutiveOverview({ report, delivery, onLink, onChart, platform,
     Boolean(portfolio?.history.some(row => row.seconds > 0));
 
   return <div className="mi-client-cockpit">
-    {counts.all > 0 && <section className="mi-exec-panel mi-leadership-snapshot" aria-label="All-time delivery projects">
-      <div><h2>All-time approved portfolio</h2>
-        <p>{parentRows.length} {parentRows.length === 1 ? "parent project" : "parent projects"} · {delivery.departmentRows.length} approved departments</p>
-        <button className="secure-secondary" type="button" onClick={() => onLink("projects")}>Explore projects <ArrowUpRight size={16} aria-hidden="true" /></button>
-      </div>
-      <StatusComposition counts={counts} onFilter={openFilter} />
-    </section>}
-
     {counts.all === 0 && <section className="mi-exec-panel mi-empty-portfolio" aria-label="Project reporting status">
       <FolderKanban size={22} aria-hidden="true" /><div><h3>No approved delivery projects yet</h3>
         <p>Delivery charts and updates will appear as projects are approved for your workspace.</p></div>
     </section>}
     {counts.all > 0 && <>
     <section className="mi-cockpit-signals" aria-label="Delivery at a glance">
-      {signals.map(({ label, value, icon: Icon, filter, tone }) => <div className="mi-signal-card" key={filter}><button className="mi-signal-action" type="button" data-tone={tone} onClick={() => openFilter(filter)}>
+      {signals.map(({ label, value, icon: Icon, filter, tone }) => <div className="mi-signal-card" data-tone={tone} key={filter}><button className="mi-signal-action" type="button" data-tone={tone} onClick={() => openFilter(filter)}>
         <span className="mi-signal-glyph"><Icon size={18} aria-hidden="true" /></span>
         <span><small>{label}</small><strong>{value}</strong></span>
         <ArrowUpRight size={16} aria-hidden="true" />
       </button><ContextHelp watch=".mi-signal-action" avoid=".mi-signal-card" label={"Explain " + label}>{signalHelp[filter] + " Open Project Explorer to see the matching projects."}</ContextHelp></div>)}
     </section>
 
-    <ProjectPortfolioDistribution delivery={delivery} onLink={onLink} />
-    <DepartmentAnalytics report={report} delivery={delivery} unit={effortUnit} onUnit={onEffortUnit} onLink={onLink} />
-    <CompletionPerformance delivery={delivery} onLink={onLink} />
-    <div className="mi-v4-analytics-grid"><UpcomingDeadlines delivery={delivery} report={report} onLink={onLink} />
-        <section className="mi-exec-panel mi-cockpit-priorities" aria-labelledby="priority-heading">
-          <div className="mi-exec-heading"><div><h3 id="priority-heading">Decision priorities</h3><p>Open blockers and overdue work</p></div></div>
-          {risks.length ? <ul className="mi-priority-list">{risks.slice(0, 4).map(item => <li key={item.project.id}>
-            <button type="button" onClick={() => onLink("project:" + item.project.id)}>
-              <CircleAlert size={17} aria-hidden="true" /><span><b>{item.project.name}</b><small>{item.risk}</small></span><ArrowUpRight size={15} aria-hidden="true" />
-            </button>
-          </li>)}</ul> : <p className="mi-cockpit-empty">No approved blockers or overdue work recorded.</p>}
-          {milestones.length > 0 && <ul className="mi-priority-list mi-priority-calendar">{milestones.slice(0, 3).map(milestone => <li key={milestone.projectId + ":" + milestone.id}>
-            <button type="button" onClick={() => onLink("milestone:" + milestone.projectId + ":" + milestone.id)}>
-              <CalendarClock size={17} aria-hidden="true" /><span><b>{milestone.title}</b><small>{milestone.project} · {reportDay(milestone.date)}</small></span><ArrowUpRight size={15} aria-hidden="true" />
-            </button>
-          </li>)}</ul>}
-        </section>
+    <section className="mi-exec-panel mi-leadership-snapshot" aria-label="All-time delivery projects">
+      <div className="mi-leadership-intro"><h2>All-time approved portfolio</h2>
+        <p>{parentRows.length} {parentRows.length === 1 ? "parent project" : "parent projects"} · {delivery.departmentRows.length} approved departments</p>
+        <button className="secure-secondary" type="button" onClick={() => onLink("projects")}>Explore projects <ArrowUpRight size={16} aria-hidden="true" /></button>
+      </div>
+      <StatusComposition counts={counts} onFilter={openFilter} />
+      <PortfolioLeaders insights={insights} onLink={onLink} />
+    </section>
+    <DecisionQueue insights={insights} onLink={onLink} />
+    </>}
+    {finance}
+    {counts.all > 0 && <>
+    <div className="mi-v4-analytics-grid">
+      <UpcomingActivities insights={insights} onLink={onLink} />
+      <UpcomingDeadlines delivery={delivery} report={report} onLink={onLink} />
     </div>
-    <div className="mi-v4-analytics-grid"><MilestonePerformance delivery={delivery} onLink={onLink} /><ParentPerformance delivery={delivery} onLink={onLink} /></div>
+    <div className="mi-v4-analytics-grid">
+      <Momentum insights={insights} month={report.month} onLink={onLink} />
+      <CompletionTimeline delivery={delivery} onLink={onLink} />
+    </div>
+    <ProjectPortfolioDistribution delivery={delivery} onLink={onLink} />
+    <div className="mi-v4-analytics-grid">
+      <DepartmentAnalytics report={report} delivery={delivery} unit={effortUnit} onUnit={onEffortUnit} onLink={onLink} />
+      <ParentPerformance delivery={delivery} onLink={onLink} />
+    </div>
+    <div className="mi-v4-analytics-grid">
+      <CompletionPerformance delivery={delivery} onLink={onLink} />
+      <MilestonePerformance delivery={delivery} onLink={onLink} />
+    </div>
     </>}
     {hasEffortScope && <><section className="mi-v4-effort" aria-label="Approved effort and budget"><h3>Approved effort and budget</h3>
     <div className="mi-effort-pair">

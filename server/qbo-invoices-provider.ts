@@ -81,7 +81,8 @@ export function projectInvoice(row: Entity, config: QboConfig, projectRefs?: Pro
   const id = row.Id, customerId = row.CustomerRef?.value;
   if (!numericQboId(id) || !numericQboId(customerId) || !config.customerIds.includes(customerId)) throw Error("QBO invoice scope mismatch");
   // QBO marks a void with zero amounts and prepends “Voided” to the private note.
-  if (row.TxnStatus?.toLowerCase() === "voided" ||
+  const status = row.TxnStatus?.trim().toLowerCase();
+  if (status === "voided" || status === "draft" || status === "deleted" ||
       (row.TotalAmt === 0 && row.Balance === 0 && /^Voided\b/i.test(row.PrivateNote ?? ""))) return;
   const currency = row.CurrencyRef?.value ?? config.currency;
   if (!currencies.has(currency) || !calendarDate(row.TxnDate) || (row.DueDate && !calendarDate(row.DueDate)))

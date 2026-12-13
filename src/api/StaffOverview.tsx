@@ -1,4 +1,7 @@
-import { useState } from "react";
+import { proposals } from "../projects/reconciliation";
+import type { Portfolio } from "../projects/portfolio";
+import { periodHref, navigatePlatform } from "./portal-location";
+import { useState, useMemo } from "react";
 import { ArrowUpRight, CircleAlert, FolderKanban, Gauge, ListFilter } from "lucide-react";
 import type { StaffProjectSummary } from "../projects/model";
 import type { TimeStatus } from "../projects/time";
@@ -21,10 +24,11 @@ const pulseRows: { status: PulseStatus; label: string }[] = [
 
 type EventLink = { project: StaffProjectSummary; date: string };
 export function StaffOverview({
-  projects, time, timeError, trend, trendLoading, timeStatus, overCap, upcoming, training, onMonth, onProject,
+  projects, month, portfolio, onQueue, time, timeError, trend, trendLoading, timeStatus, overCap, upcoming, training, onMonth, onProject,
   onProjects, onTime, onReviewTime, onHealth, onMix,
 }: {
   projects?: StaffProjectSummary[];
+  month: string; portfolio?: Portfolio; onQueue:(value:string)=>void;
   time?: SourceSummary;
   timeError: boolean;
   trend?: SourceSummary;
@@ -56,6 +60,9 @@ export function StaffOverview({
     : time?.period.start && time.period.end ? reportDay(time.period.start) + "–" + reportDay(time.period.end) : undefined;
   const source = time?.hours;
   const review = time?.counts.review;
+  const plan = useMemo(() => projects && portfolio && timeStatus?.customerVerified
+    ? proposals(timeStatus.mappings, projects, portfolio.areas, timeStatus.departmentCodes) : undefined, [projects, portfolio, timeStatus]);
+  const showQueue = (queue: string) => navigatePlatform(periodHref("/workspace/time/mapping", month, { queue }));
   const blocked = rows.find(row => row.status === "blocked")?.count ?? 0;
 
   return <section className="mi-staff-cockpit" aria-label="Morris operating overview">
@@ -91,6 +98,10 @@ export function StaffOverview({
         <p className="mi-cockpit-kicker"><CircleAlert size={15} aria-hidden="true" /> Review queue</p>
         <h3>Action priorities</h3>
         <div className="mi-priority-actions">
+          {plan && <button type="button" onClick={() => showQueue("Ready to create")}><b>{plan.filter(p => p.action === "prepare").length}</b><span>Ready to create</span><ArrowUpRight size={16}/></button>}
+          {plan && <button type="button" onClick={() => showQueue("Needs review")}><b>{plan.filter(p => !p.action && p.status !== "Already linked" || p.status === "Rename detected").length}</b><span>Work orders to review</span><ArrowUpRight size={16}/></button>}
+          {time?.queues && <button type="button" onClick={() => onQueue("automatic")}><b>{time.queues.automatic}</b><span>Awaiting effort approval</span><ArrowUpRight size={16}/></button>}
+          {projects && <button type="button" onClick={() => navigatePlatform(periodHref("/workspace/projects", month, { "project-filter":"drafts" }))}><b>{projects.filter(p => !p.published || p.draft).length}</b><span>Drafts for review</span><ArrowUpRight size={16}/></button>}
           <button type="button" onClick={onReviewTime}><b>{review ?? "—"}</b><span>Allocations awaiting review</span><ArrowUpRight size={16} aria-hidden="true" /></button>
           <button type="button" onClick={() => onProjects("blocked")}><b>{scoped ? blocked : "—"}</b><span>Projects with blockers</span><ArrowUpRight size={16} aria-hidden="true" /></button>
           <button type="button" onClick={onHealth}><b>{overCap ?? "—"}</b><span>Projects over cap</span><ArrowUpRight size={16} aria-hidden="true" /></button>
@@ -129,6 +140,9 @@ export function StaffOverview({
             <dt>Hours without a verified work-order association</dt><dd>{reportHours(source.recordedSeconds - (source.attributedSeconds ?? 0))} h</dd>
           </div>}
         </dl>}
+        {plan && <button className="mi-cockpit-link" type="button" onClick={() => showQueue("Work orders")}>
+          {plan.filter(p => p.linked).length} of {plan.length} linked · {plan.filter(p => !p.linked).length} unmapped <ArrowUpRight size={16}/></button>}
+        {time?.queues && <button className="mi-cockpit-link" type="button" onClick={() => onQueue("remaining")}>Review remaining time <ArrowUpRight size={16}/></button>}
         {timeStatus?.lastDailySuccess && <p className="mi-effort-muted mi-reconcile-sync">Last successful Time sync {reportTimestamp(timeStatus.lastDailySuccess)}</p>}
       </section>
     </div>

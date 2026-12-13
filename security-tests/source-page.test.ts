@@ -51,17 +51,21 @@ test("Time search, choices, counts and cursor cover a complete period without ex
   batch.set(root.collection("memberships").doc(key("client")), { schemaVersion: 2, subject: "client", tenantId: tenant, role: "client", approved: true, enabled: true, projectIds: ["synthetic-delivery"] });
   await batch.commit();
   const now = Date.now();
-  const server = apiServer(undefined as unknown as ReportingBackend, {
-    projects: new ProjectBackend(new ProjectStore(runtime.db), { async verify(token) {
-      const subject = token.slice(7);
-      return { subject, issuer: "fixture", audience: "fixture", expiresAt: now + 60_000, revoked: false, disabled: false,
-        ...(subject === "staff" ? { corporatePolicy: true, staffTenantId: tenant } : {}) };
-    } }, { issuer: "fixture", audience: "fixture", now: () => now }),
-  });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const api = `http://127.0.0.1:${(server.address() as { port: number }).port}/api/v2/tenants/${tenant}/`;
-  const request = (endpoint: string, subject = "staff") => fetch(api + endpoint, { headers: { authorization: "Bearer " + subject } });
+  const startSession = async () => {
+    const server = apiServer(undefined as unknown as ReportingBackend, {
+      projects: new ProjectBackend(new ProjectStore(runtime.db), { async verify(token) {
+        const subject = token.slice(7);
+        return { subject, issuer: "fixture", audience: "fixture", expiresAt: now + 60_000, revoked: false, disabled: false,
+          ...(subject === "staff" ? { corporatePolicy: true, staffTenantId: tenant } : {}) };
+      } }, { issuer: "fixture", audience: "fixture", now: () => now }),
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const api = `http://127.0.0.1:${(server.address() as { port: number }).port}/api/v2/tenants/${tenant}/`;
+    return { server, api };
+  };
+  let session = await startSession();
+  const request = (endpoint: string, subject = "staff") => fetch(session.api + endpoint, { headers: { authorization: "Bearer " + subject } });
   async function sources(filters: Record<string, string> = {}) {
     const response = await request("sources?" + new URLSearchParams({ month: period, ...filters }));
     assert.equal(response.status, 200, await response.clone().text());
@@ -172,9 +176,42 @@ test("Time search, choices, counts and cursor cover a complete period without ex
     assert.ok(parentMapped.sources!.every(row => row.reportingParentId === "synthetic-planning" && row.mappingStatus === "parent"));
     assert.equal((await sources({ month: sortMonth, parent: "missing-parent", mapping: "parent" })).sourceSummary?.matched, 0);
     assert.equal((await request(`sources?month=${sortMonth}&mapping=unknown`)).status, 400);
+    // Rate limits are per remote IP. Give the queue suite a separate server session
+    // while retaining the same emulator data and the full production limit.
+    session.server.close();
+    await once(session.server, "close");
+    session = await startSession();
+    assert.equal((await request(`sources?month=${sortMonth}&queue=unknown`)).status, 400);
+    assert.equal((await request(`sources?month=${period}&queue=exceptions`, "client")).status, 403);
+    const reviewPage = await sources({ queue: "exceptions" });
+    assert.deepEqual(reviewPage.sourceSummary?.queues, { all: 33, exceptions: 31, mapping: 2,
+      corrections: 1, automatic: 0, remaining: 31 });
+    assert.equal(reviewPage.sources?.length, 25);
+    const reviewTail = await sources({ queue: "exceptions", cursor: reviewPage.nextCursor! });
+    assert.equal(reviewTail.sources?.length, 6);
+    const exceptionIds = [...reviewPage.sources!, ...reviewTail.sources!].map(row => row.id);
+    assert.deepEqual(exceptionIds, (await sources({ queue: "exceptions", download: "csv", limit: "500" })).sources!.map(row => row.id));
+    assert.equal((await request(`sources?month=${period}&queue=all&cursor=${reviewPage.nextCursor}`)).status, 409);
+    assert.deepEqual((await sources({ queue: "corrections" })).sources?.map(row => row.id), [src(2).id]);
+    assert.deepEqual((await sources({ queue: "mapping", consultant: "929" })).sources?.map(row => row.id), [src(32).id]);
+    const automatic = root.collection("automaticTimeAllocations").doc(src(30).id);
+    await root.collection("projects").doc("synthetic-delivery").update({
+      delivery: { kind: "project", parentId: "synthetic-planning", areaId: "hr", type: "hourly" },
+    });
+    await root.collection("timeMappings").doc(key("fixtures", "111")).update({ projectId: "synthetic-delivery" });
+    await automatic.set({ projectId: "synthetic-delivery", parentId: "synthetic-planning", areaId: "hr",
+      provenance: "reviewed-quickbooks-time-mapping", seconds: 1800, account: "fixtures", jobcodeId: "111", sourceRevision: revision });
+    const toApprove = await sources({ queue: "automatic", project: "synthetic-delivery", selection: "automatic" });
+    assert.deepEqual(toApprove.sources?.map(row => row.id), [src(30).id]);
+    assert.equal(toApprove.sourceSummary?.hours.automaticallyClassifiedSeconds, 1800);
+    assert.equal((await sources({ queue: "remaining" })).sourceSummary?.matched, 30);
+    await automatic.update({ retired: true });
+    assert.equal((await sources({ queue: "automatic" })).sourceSummary?.matched, 0);
+    assert.equal((await sources({ queue: "remaining" })).sourceSummary?.matched, 31);
+    assert.equal((await sources({ queue: "all" })).sourceSummary?.matched, 33);
   } finally {
-    server.close();
-    await once(server, "close");
+    session.server.close();
+    await once(session.server, "close");
     await runtime.close();
   }
 });

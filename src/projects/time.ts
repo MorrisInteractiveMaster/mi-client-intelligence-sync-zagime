@@ -10,6 +10,10 @@ export type TimeProjectMetadata =
     };
 
 export interface TimeMapping {
+  aliases?: string[];
+  anchorId?: string;
+  reviewed?: boolean;
+  acceptedName?: string;
   jobcodeId: string;
   projectId: string;
   lastSuccess?: string;
@@ -39,6 +43,7 @@ export interface HistoricalClassificationProgress {
   done: boolean;
 }
 export interface TimeStatus {
+  departmentCodes?: Record<string, string>;
   month?: string;
   recordedSeconds?: number;
   allocatedSeconds?: number;

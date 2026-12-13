@@ -54,7 +54,19 @@ export function OperationsTrend({ summary, loading, onMonth }: {
           {delta === 0 ? "No change" : (delta > 0 ? "+" : "−") + reportHours(Math.abs(delta)) + " h"} vs. prior month
         </small>}
       </div>
-      <div className="mi-trend-plot">
+      {months.length === 1 && last ? <div className="mi-month-comparison">
+        <p>One month available. Compare the recorded time with the hours allocated for reporting.</p>
+        {(["recordedSeconds", "allocatedSeconds"] as const).map(key => {
+          const name = key === "recordedSeconds" ? "Recorded" : "Allocated";
+          return <button type="button" key={key} onClick={() => onMonth(last.label)}
+            aria-label={reportMonth(last.label) + ", " + reportHours(last[key]) + " " + name.toLowerCase() + " hours"}
+            title={"Open Time Allocation for " + reportMonth(last.label)}>
+            <span>{name}</span><b>{reportHours(last[key])} h</b><ArrowUpRight size={16} aria-hidden="true" />
+            {last.recordedSeconds > 0 && last[key] >= 0 && last[key] <= last.recordedSeconds &&
+              <progress aria-label={name + " share of recorded time"} value={last[key]} max={last.recordedSeconds} />}
+          </button>;
+        })}
+      </div> : <div className="mi-trend-plot">
         <svg viewBox="0 0 600 126" preserveAspectRatio="none" aria-hidden="true" className="mi-trend-lines">
           {[25, 53, 82, 110].map(y => <line key={y} x1={0} x2={600} y1={y} y2={y} />)}
           {min < 0 && <line className="mi-trend-zero" x1={0} x2={600} y1={plotY(0)} y2={plotY(0)} />}
@@ -69,7 +81,7 @@ export function OperationsTrend({ summary, loading, onMonth }: {
             <span className="mi-trend-month">{reportMonth(row.label).split(" ")[0].slice(0, 3)}</span>
           </button></li>)}
         </ol>
-      </div>
+      </div>}
       <div className="mi-staff-trend-foot">
         <details><summary>Exact monthly totals</summary><SortedTable rows={rows} caption="Recorded and allocated hours"
           columns={{ label: "Month", recordedSeconds: "Recorded", allocatedSeconds: "Allocated" }} initial={{ key: "label", direction: "asc" }}

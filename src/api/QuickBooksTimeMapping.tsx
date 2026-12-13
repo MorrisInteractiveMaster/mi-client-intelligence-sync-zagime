@@ -1,4 +1,4 @@
-import { ZAGIME_CLIENT_DISPLAY_NAME } from "../config/client-identity";
+import { ReconciliationCentre } from "./ReconciliationCentre";
 import { useEffect, useRef, useState } from "react";
 import type { StaffProjectSummary } from "../projects/model";
 import type { Portfolio } from "../projects/portfolio";
@@ -83,7 +83,7 @@ export function QuickBooksTimeMapping({ client, tenant, month, projects, portfol
     }
   }
 
-  async function applyHistory(jobcodeId: string, initial?: HistoricalBatch) {
+  async function applyHistory(jobcodeId: string, initial?: HistoricalBatch, grouped = false) {
     setBusy(true);
     setError("");
     try {
@@ -100,17 +100,45 @@ export function QuickBooksTimeMapping({ client, tenant, month, projects, portfol
         const progress = total;
         if (mounted.current) setHistory(current => ({ ...current, [jobcodeId]: progress }));
       }
-      onSaved();
+      if (!grouped) onSaved();
+      return total;
     } catch (reason) {
+      if (grouped) throw reason;
       if (reason instanceof ApiError && reason.status === 401) onDenied();
       setError("Historical classification could not be confirmed. You can retry the same batch.");
     } finally {
-      setBusy(false);
+      if (!grouped) setBusy(false);
+    }
+  }
+
+  async function apply(jobs: string[], body: Record<string, unknown>) {
+    setBusy(true);
+    setError("");
+    setNotice("Checking the reviewed inventory…");
+    let committed = false;
+    try {
+      const result = await client.call<{ classifiedJobs: string[] }>(tenant, "time/reconcile", { method: "POST", body });
+      committed = true;
+      let classified = 0, conflicts = 0;
+      for (const [index, id] of result.classifiedJobs.entries()) {
+        if (!mounted.current) return;
+        setNotice("Reviewing history · work order " + (index+1) + " of " + result.classifiedJobs.length);
+        const batch = await applyHistory(id, undefined, true);
+        classified += batch?.classified ?? 0;
+        conflicts += batch?.conflicts ?? 0;
+      }
+      setNotice(jobs.length + " reconciled · " + classified + " entries classified · " + conflicts + " conflicts. Client reporting unchanged.");
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) onDenied();
+      setNotice("");
+      setError(committed ? "Links saved. Open the affected work order and continue historical classification." :
+        "The inventory changed or could not be confirmed. Review the refreshed work orders before retrying.");
+    } finally {
+      if (mounted.current) { setBusy(false); setRequest(v => v + 1); onSaved(); }
     }
   }
 
   return <section aria-label="QuickBooks Time Mapping" className="mi-mapping">
-    <p>Review work orders discovered through the existing {ZAGIME_CLIENT_DISPLAY_NAME} customer connection and choose where their source-recorded hours appear.</p>
     <div className="secure-actions">
       <PlatformLink href={periodHref("/workspace/time", month)}>Time Allocation</PlatformLink>
       <PlatformLink href={periodHref("/workspace/integrations/time", month)}>Connection status</PlatformLink>
@@ -118,12 +146,16 @@ export function QuickBooksTimeMapping({ client, tenant, month, projects, portfol
     {notice && <p role="status" className="secure-message">{notice}</p>}
     {error && <p role="alert" className="secure-message secure-error">{error} <button className="secure-secondary" type="button"
       onClick={() => { setError(""); setRequest(value => value + 1); }}>Refresh work orders</button></p>}
+    {busy && Object.entries(history).map(([job, batch]) => batch.next && <span role="status" key={job}>{job} · {batch.examined} checked · {batch.classified} classified</span>)}
     {!status && !error && <p role="status">Loading work orders…</p>}
     {status && <>
       {!status.customerVerified && <p className="secure-empty">New customer mappings require a verified QuickBooks Time customer connection.</p>}
       {status.verifiedCustomerId && <p className="secure-muted">Verified customer jobcode {status.verifiedCustomerId}
         {status.lastDailySuccess && " · Last successful sync " + reportTimestamp(status.lastDailySuccess)}</p>}
       {!status.canManage && <p className="secure-muted">The authorized Time administrator can confirm a mapping.</p>}
+      <ReconciliationCentre client={client} tenant={tenant} month={month} status={status} portfolio={portfolio} busy={busy}
+        sorted={sorted.rows.filter(mapping => queue === "all" || workOrderQueue(mapping) === queue)} apply={apply}
+        refresh={() => { setRequest(v => v + 1); onSaved(); }} controls={<>
       <label>Mapping status
         <select value={queue} onChange={event => { setQueue(event.target.value as typeof queue); select(undefined); }}>
           <option value="all">All work orders ({status.mappings.length})</option>
@@ -132,11 +164,8 @@ export function QuickBooksTimeMapping({ client, tenant, month, projects, portfol
           </option>)}
         </select>
       </label>
-      {!status.mappings.some(mapping => queue === "all" || workOrderQueue(mapping) === queue) &&
-        <p className="secure-empty">No work orders match this status.</p>}
-      <div className="mi-mapping-list">
-        <SortControls fields={mappingSort} sort={sorted.sort} onSort={sorted.setSort} label="Sort work orders" />
-        {sorted.rows.filter(mapping => queue === "all" || workOrderQueue(mapping) === queue).map(mapping => {
+      <SortControls fields={mappingSort} sort={sorted.sort} onSort={sorted.setSort} label="Sort work orders" />
+      </>} render={(mapping, proposed) => {
           const current = projects.find(project => project.id === mapping.projectId);
           const open = selected === mapping.jobcodeId;
           const batch = history[mapping.jobcodeId];
@@ -144,12 +173,12 @@ export function QuickBooksTimeMapping({ client, tenant, month, projects, portfol
           return <article className="secure-card mi-mapping-order" key={mapping.jobcodeId}>
             <header className="delivery-section-heading">
               <div><p className="mi-kicker">{queues[workOrderQueue(mapping)]} · Jobcode {mapping.jobcodeId}</p>
-                <h3>{mapping.sourceName ?? current?.name ?? "Work order " + mapping.jobcodeId}</h3>
-                {mapping.mappingState !== "registered" && current && <p>Reporting project: <PlatformLink className="exec-text-button"
+                {!status.customerVerified && <h3>{mapping.sourceName ?? current?.name ?? "Work order " + mapping.jobcodeId}</h3>}
+                {open && mapping.mappingState !== "registered" && current && <p>Reporting project: <PlatformLink className="exec-text-button"
                   href={periodHref("/workspace/projects/" + current.id, month)}>{current.name}</PlatformLink></p>}
               </div>
               <button type="button" className="secure-secondary" aria-expanded={open} onClick={() => select(open ? undefined : mapping.jobcodeId)}>
-                {open ? "Close review" : mapping.canReview && status.canManage ? "Review mapping" : "View work order"}
+                {open ? "Close review" : mapping.canReview && status.canManage ? (proposed ? "Link manually" : "Review mapping") : "View work order"}
               </button>
             </header>
             {open && <div className="mi-mapping-detail">
@@ -177,8 +206,7 @@ export function QuickBooksTimeMapping({ client, tenant, month, projects, portfol
                 : <p>Existing, inactive and unverified mappings require separate reconciliation before they can be changed.</p>}
             </div>}
           </article>;
-        })}
-      </div>
+        }} />
     </>}
   </section>;
 }

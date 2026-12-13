@@ -9,7 +9,7 @@ import { precedingTimeMonth, reportingTimeMonth, timeEntrySortFields, timeSortOr
 import { SortHeader, type SortState } from "./SortHeader";
 import { ApiError, type SecuredApiClient } from "./client";
 import { reportDay, reportHours, reportMonth, reportTimestamp } from "./dashboard-format";
-import { canSelectTimeForBulk, sourceMappingLabels, sourceStatus, type AllocationAnnotations, type HistoryRow, type SourceFilters, type SourceSummary, type StaffSource } from "./types";
+import { canSelectTimeForBulk, sourceMappingLabels, sourceQueues, sourceStatus, type SourceQueue, type AllocationAnnotations, type HistoryRow, type SourceFilters, type SourceSummary, type StaffSource } from "./types";
 import { BulkAllocationResults } from "./BulkAllocationResults";
 import { TimeHistorySummary } from "./TimeHistorySummary";
 import { CsvExport } from "./CsvExport";
@@ -112,6 +112,11 @@ function MonthAllocation({ client, tenant, month, projects, portfolio, onDenied,
   const [workOrder, setWorkOrder] = useState(linkedWorkOrder);
   const [area, setArea] = useState("");
   const routeFilters = new URLSearchParams(window.location.search);
+  const linkedQueue = routeFilters.get("time-queue");
+  const initialQueue: SourceQueue = linkedQueue && Object.hasOwn(sourceQueues, linkedQueue)
+    ? linkedQueue as SourceQueue : linkedWorkOrder || linkedConsultant || linkedStatus || linkedPeriod ||
+      routeFilters.get("time-parent") || routeFilters.get("time-mapping") ? "all" : "exceptions";
+  const activeQueue = applied.queue ?? initialQueue;
   const initialParent = routeFilters.get("time-parent");
   const initialMapping = routeFilters.get("time-mapping");
   const [parentFilter, setParentFilter] = useState(initialParent && /^[a-zA-Z0-9_-]{1,128}$/.test(initialParent) ? initialParent : "");
@@ -200,7 +205,7 @@ function MonthAllocation({ client, tenant, month, projects, portfolio, onDenied,
     setSearch(""); setStatus(linkedStatus); setWorkOrder(linkedWorkOrder); setArea(""); setProjectFilter("");
     setFrom(""); setThrough(""); setEditor(undefined); setSelected([]); setUndo(undefined); setNotice("");
     const initialFilters: AppliedFilters = linkedId ? { period: "all", entry: linkedId }
-      : { period: linkedPeriod, start: linkedStart, end: linkedEnd, status: linkedStatus, consultant: linkedConsultant,
+      : { queue: initialQueue, period: linkedPeriod, start: linkedStart, end: linkedEnd, status: linkedStatus, consultant: linkedConsultant,
         workOrder: linkedWorkOrder, parent: parentFilter, mapping: mappingFilter };
     const params = new URLSearchParams(window.location.search);
     const linkedSort = timeEntrySortFields.find(field => field === params.get("entry-sort"));
@@ -334,6 +339,14 @@ function MonthAllocation({ client, tenant, month, projects, portfolio, onDenied,
     setNotice("");
     void load(undefined, { ...applied, consultant: ids.length === 1 ? ids[0] : undefined,
       consultants: ids.length > 1 ? ids.join(",") : undefined });
+  }
+  function chooseQueue(queue: SourceQueue) {
+    if (busy || queue === activeQueue) return;
+    const url = new URL(window.location.href);
+    url.searchParams.set("time-queue", queue);
+    window.history.replaceState(window.history.state, "", url);
+    setNotice("");
+    void load(undefined, { ...applied, queue });
   }
   const showConsultant = applied.sort === "consultant" || (summary?.visibleColumns?.consultant ?? rows?.some(row => row.consultantName));
   const showNotes = applied.sort === "notes" || (summary?.visibleColumns?.notes ?? rows?.some(row => row.description));
@@ -515,7 +528,8 @@ function MonthAllocation({ client, tenant, month, projects, portfolio, onDenied,
     </form>;
   const reloadAction = <button type="button" className="secure-secondary" disabled={busy} onClick={() => void load(undefined, applied, appliedMonth, Boolean(linkedId))}>Load authorized time</button>;
   const allocationBlocked = busy ? "An update is in progress." : editor?.conflict ? "Resolve the source or allocation conflict before saving." :
-    notesOnly ? "Use Save notes to keep the current allocation." :
+    notesOnly && notesChanged ? "Use Save notes to keep the current allocation." :
+    notesOnly && portions.length ? "Change an allocation or edit the notes to save." :
     remaining < 0 ? "Reduce the splits to fit the original recorded time." :
     !portions.length && !editor?.portions.length ? "Select a delivery project before saving an allocation." :
     new Set(portions.map(part => part.projectId)).size !== portions.length ? "Choose a different project for each split." :
@@ -526,6 +540,19 @@ function MonthAllocation({ client, tenant, month, projects, portfolio, onDenied,
       <div className="delivery-section-heading time-workbench-heading"><div><h3>Recorded time · {periodLabel}</h3><p>Review QuickBooks Time records and classify hours when a delivery project is known.</p></div>{reloadAction}</div>}
     {linkedId && sourceLink && <PlatformLink href={sourceLink.backHref}>Back to Time Allocation</PlatformLink>}
     {!linkedId && <div className="time-workbench-controls">{!pageBanner && period}
+    <div role="group" className="mi-time-queues" aria-label="Time entry queues">
+      {(Object.keys(sourceQueues) as SourceQueue[]).map(id =>
+        <button key={id} type="button" aria-label={sourceQueues[id]} aria-pressed={activeQueue === id}
+          disabled={busy} onClick={() => chooseQueue(id)}>
+          {sourceQueues[id]}{summary?.queues && <span>{summary.queues[id]}</span>}
+        </button>)}
+    </div>
+    {activeQueue === "exceptions" && <p className="time-queue-hint">Review remaining hours, mappings, corrections and automatic classifications. An entry can appear in more than one queue.</p>}
+    {activeQueue === "automatic" && <p className="time-queue-hint">Mappings classify time for staff only. {canPublish
+      ? "Choose a Delivery Project in Advanced filters and apply filters to review its effort for approval."
+      : "A publisher can review and approve these entries."}</p>}
+    {activeQueue === "mapping" && <p className="time-queue-hint">Review the work order before assigning delivery time. <PlatformLink href={"/workspace/time/mapping?month=" + appliedMonth}>Open QuickBooks Time Mapping</PlatformLink></p>}
+    {activeQueue === "corrections" && <p className="time-queue-hint">Use Manage Time to check the original record and its allocation history before saving changes.</p>}
     <form className="time-filter-form" aria-label="Time entry filters" onSubmit={event => {
       event.preventDefault();
       const url = new URL(window.location.href);
@@ -572,12 +599,12 @@ function MonthAllocation({ client, tenant, month, projects, portfolio, onDenied,
         window.history.replaceState(window.history.state, "", url);
         setArea(""); setProjectFilter(""); setFrom(""); setThrough("");
         const { period, start, end, order, group, sort, direction } = applied;
-        void load(undefined, { period, start, end, order, group, sort, direction });
+        void load(undefined, { queue: activeQueue, period, start, end, order, group, sort, direction });
       }}>Clear filters</button>
     </form></div>}
     {summary && !linkedId && <>
       <div className="time-scope-actions">
-        <p role="status" className="time-scope-status">Scope · {scope.length ? scope.join(" · ") : summary.period.kind === "month" ? "Entire month" : periodLabel} · {summary.matched} {summary.matched === 1 ? "match" : "matches"} out of {summary.monthTotal} {summary.period.kind === "month" ? "month" : "period"} entries · {reportHours(summary.hours.recordedSeconds)} h recorded</p>
+        <p role="status" className="time-scope-status">{sourceQueues[activeQueue]} · {scope.length ? scope.join(" · ") : summary.period.kind === "month" ? "Entire month" : periodLabel} · {summary.matched} {summary.matched === 1 ? "match" : "matches"} out of {summary.monthTotal} {summary.period.kind === "month" ? "month" : "period"} entries · {reportHours(summary.hours.recordedSeconds)} h recorded</p>
         <CsvExport label="Export time entries CSV"
         filename={["Morris", clientName, "Time", applied.workOrder, applied.consultant,
           summary.period.kind === "month" ? appliedMonth : summary.period.start ?? "All_History",
@@ -662,7 +689,8 @@ function MonthAllocation({ client, tenant, month, projects, portfolio, onDenied,
         if (entries.length) void submitBulk(batch, { ...batch.body, entries });
       }} />}
     {!rows && !error && <p role="status">Loading recorded time…</p>}
-    {rows && rows.length === 0 && <p className="secure-empty">{linkedId ? "This time entry is unavailable in this workspace." : "No entries match these filters."}</p>}
+    {rows && rows.length === 0 && <p className="secure-empty">{linkedId ? "This time entry is unavailable in this workspace." :
+      activeQueue === "all" ? "No entries match these filters." : <>No entries in this queue for the selected filters. <button type="button" className="exec-text-button" disabled={busy} onClick={() => chooseQueue("all")}>Browse all entries</button></>}</p>}
     {!!rows?.length && !linkedId && <div className="mi-entry-sort-mobile">
       <label>Sort time entries by<select value={entrySort.key} disabled={busy} onChange={e => sortEntries({ key: e.target.value as TimeEntrySortField, direction: "asc" })}>
         {timeEntrySortFields.map(field => <option key={field} value={field}>{entryLabels[field]}</option>)}</select></label>
@@ -701,9 +729,11 @@ function MonthAllocation({ client, tenant, month, projects, portfolio, onDenied,
             ? <span className="mi-time-note-preview" title={projectName(source.reportingParentId)}>{projectName(source.reportingParentId)}</span>
             : "Unassigned"}
           {(source.annotations?.parentId || source.annotations?.areaId) && <small>Reporting: {source.annotations.parentId ? projectName(source.annotations.parentId) + " · " : ""}{areaLabel(source.annotations.areaId ?? "")}</small>}</td>
-        <td role="cell" data-cell="Status">{source.automaticClassification ? "Automatic · staff only" : sourceStatus(source) === "unallocated" ? "Unassigned" : sourceStatusLabels[sourceStatus(source)]}
-          {source.unallocatedSeconds > 0 && <small>{reportHours(source.unallocatedSeconds)} h remaining</small>}
-          {source.mappingStatus && ["pending", "conflict", "review"].includes(source.mappingStatus) && <small>{sourceMappingLabels[source.mappingStatus]}</small>}</td>
+        <td role="cell" data-cell="Status">{source.automaticClassification ? "Automatic · staff only" : sourceStatus(source) === "unallocated" ?
+          source.mappingStatus === "pending" ? "Link pending" : source.mappingStatus && ["conflict", "review", "unmapped"].includes(source.mappingStatus) ?
+            sourceMappingLabels[source.mappingStatus] : "Unassigned" : sourceStatusLabels[sourceStatus(source)]}
+          {!source.automaticClassification && source.unallocatedSeconds > 0 && <small>{reportHours(source.unallocatedSeconds)} h remaining</small>}
+          {sourceStatus(source) !== "unallocated" && source.mappingStatus && ["pending", "conflict", "review", "unmapped"].includes(source.mappingStatus) && <small>{sourceMappingLabels[source.mappingStatus]}</small>}</td>
         <td role="cell" data-cell="Actions"><button type="button" className="secure-secondary time-manage" disabled={busy} onClick={() => edit(source)}>Manage Time</button></td>
       </tr>)}</tbody></table></div>}
     {cursor && <button type="button" className="secure-secondary" disabled={busy} onClick={() => void load(cursor)}>More recorded time</button>}
@@ -786,7 +816,7 @@ function MonthAllocation({ client, tenant, month, projects, portfolio, onDenied,
           else setPortions(old => [...old, { projectId: "", seconds: 0, description: "" }]);
         }}>{advancedSplit ? "Add split" : "Advanced split allocation"}</button>
       </section>
-      <div className="time-drawer-annotations"><label className="time-drawer-notes">Reporting description<textarea aria-label="Reporting description" value={annotations.reportingDescription} maxLength={1000}
+      <div className="time-drawer-annotations"><label className="time-drawer-notes">Reporting description<span>For project reporting</span><textarea aria-label="Reporting description" value={annotations.reportingDescription} maxLength={1000}
         onChange={e => setAnnotations({ ...annotations, reportingDescription: e.target.value })} /></label>
       <label className="time-drawer-notes">Internal note <span>Private to Morris staff</span><textarea aria-label="Internal note" value={annotations.internalNote} maxLength={4000}
         onChange={e => setAnnotations({ ...annotations, internalNote: e.target.value })} /></label></div>

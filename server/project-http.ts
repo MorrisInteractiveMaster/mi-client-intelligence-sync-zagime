@@ -77,7 +77,7 @@ export async function projectRequest(
     return { status: 200, body: sourceUpdatedAt ? { ...report, sourceUpdatedAt } : report };
   }
   const timeRoute =
-    /^\/api\/v2\/tenants\/([-a-zA-Z0-9_]{1,128})\/time(?:\/(mapping|mapping-impact|sync|classify-history))?$/.exec(
+    /^\/api\/v2\/tenants\/([-a-zA-Z0-9_]{1,128})\/time(?:\/(mapping|mapping-impact|sync|classify-history|reconcile))?$/.exec(
       url.pathname,
     );
   if (timeRoute && time) {
@@ -99,6 +99,8 @@ export async function projectRequest(
     )
       throw Error("Invalid query");
     const who = await backend.identity(req.headers.authorization ?? "");
+    if (action === "reconcile" && (req.method === "GET" || req.method === "POST"))
+      return { status: 200, body: await time.reconcile(tenant, who, req.method === "POST" ? await readBody() : undefined) };
     if (!action && req.method === "GET")
       return {
         status: 200,

@@ -34,20 +34,20 @@ jobs:
       - run: bash -n scripts/m8-staging.sh scripts/test-m8-staging.sh
       - run: bash scripts/test-m8-staging.sh
       - name: Check production runbook Bash syntax without executing commands
-        run: awk '/^```bash$/ { in_bash=1; next } /^```$/ { in_bash=0 } in_bash' docs/production-launch-runbook.md docs/production-build-iam.md docs/executive-workspace.md docs/delivery-operations.md docs/qbo-invoice-operations.md | bash -n
+        run: awk '/^```bash$/ { in_bash=1; next } /^```$/ { in_bash=0 } in_bash' docs/production-launch-runbook.md docs/production-build-iam.md docs/executive-workspace.md docs/delivery-operations.md docs/qbo-invoice-operations.md docs/operations/ZAGIME_V6_RECONCILIATION.md | bash -n
       - run: python3 -B scripts/test-production-build.py
       - run: python3 -B scripts/test-production-time.py
       - run: npm test
       - run: npm run typecheck
       - run: npm run build
       - run: npm run build:server
-      - name: Prepare invoice layout baseline for matched screenshot evidence
-        if: github.event_name == 'pull_request' && github.event.pull_request.base.sha == 'f93426eba543943f824eb8153575945700b49167'
+      - name: Prepare V6.3.5 workspace baseline for matched screenshot evidence
+        if: github.event_name == 'pull_request' && github.event.pull_request.base.sha == '6449c4c2db94b9257c32391ec974e9d4aa52bac0'
         run: |
-          git fetch --depth=1 origin f93426eba543943f824eb8153575945700b49167
+          git fetch --depth=1 origin 6449c4c2db94b9257c32391ec974e9d4aa52bac0
           BASELINE="$RUNNER_TEMP/mi-invoice-baseline"
           mkdir -p "$BASELINE"
-          git archive f93426eba543943f824eb8153575945700b49167 | tar -x -C "$BASELINE"
+          git archive 6449c4c2db94b9257c32391ec974e9d4aa52bac0 | tar -x -C "$BASELINE"
           ln -s "$PWD/node_modules" "$BASELINE/node_modules"
           echo "MI_INVOICE_BASELINE_ROOT=$BASELINE" >> "$GITHUB_ENV"
       - run: npm run test:security

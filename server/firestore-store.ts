@@ -485,7 +485,7 @@ export class FirestoreTenantStore implements TenantStore {
         }
         if (bulk && (head.needsReview || head.portions.length || previous.length || raw.seconds === 0)) throw Error("Bulk entry not eligible");
         const classification = bulk?.approveAutomatic ? automatic?.data() : undefined;
-        if (automatic?.exists && input.mode === "manual" && input.portions.length && subject !== this.platformAdminUid &&
+        if (automatic?.exists && !automatic.get("retired") && input.mode === "manual" && input.portions.length && subject !== this.platformAdminUid &&
           portalSettings((await tx.get(root)).get("portalSettings")).ownerPublishes) throw Error("Forbidden");
         if (bulk?.approveAutomatic && (headDoc.exists || !classification ||
           classification.provenance !== "reviewed-quickbooks-time-mapping" ||
@@ -547,6 +547,7 @@ export class FirestoreTenantStore implements TenantStore {
           const intended = portions.find(part => part.projectId === id)?.seconds ?? 0;
           const applied = previous.find((part: Allocation) => part.projectId === id)?.seconds ?? 0;
           const delivery = project.data()!.delivery;
+          if (project.get("timeAnchorOnly") === true && intended > applied) throw Error("Invalid allocation target");
           if (classification && (delivery?.areaId !== classification.areaId ||
             ["cancelled", "closed"].includes(project.get("status")))) throw Error("Bulk entry not eligible");
           if (verifiedParent && intended > applied && (delivery?.kind !== "project" || delivery.parentId !== verifiedParent || !delivery.areaId))
@@ -602,7 +603,7 @@ export class FirestoreTenantStore implements TenantStore {
           ...(annotations ? { annotations } : {}),
           ...(classification && { provenance: "approved-automatic" }),
         });
-        if (automatic?.exists) tx.delete(automatic.ref);
+        if (automatic?.exists && !automatic.get("retired")) tx.set(automatic.ref, { retired: true });
         ids.forEach((id, i) => {
           if (!views[i].exists) throw Error("Invalid reporting summary");
           if (this.expectedSchemaVersion === 2 && (views[i].data()!.tenantId !== tenantId || views[i].data()!.id !== id || views[i].data()!.schemaVersion !== 2 || (periods[i].exists && (periods[i].data()!.projectId !== id || periods[i].data()!.month !== month)))) throw Error("Invalid reporting summary");
