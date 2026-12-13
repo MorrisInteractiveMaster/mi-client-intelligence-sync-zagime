@@ -152,7 +152,7 @@ export async function reconcileInventory(store: ProjectStore, who: VerifiedIdent
     const impacts = await inspectEntries(tx, root, inventory, hash);
     const rows: PlanRow[] = proposals(mappings, projects, portfolio.areas, rules).map((p,i) => {
       const impact = impacts.get(p.job)!;
-      if (p.kind !== "project" || p.linked && !mappings[i].reviewed) {
+      if (p.kind !== "project") {
         impact.eligible = 0; impact.eligibleSeconds = 0;
       }
       if ((mappings[i].canReview && (states[i*2+1].get("recorded") ?? 0) !== impact.seconds) || impact.conflicts) {
@@ -162,7 +162,7 @@ export async function reconcileInventory(store: ProjectStore, who: VerifiedIdent
       return { ...p, impact };
     });
     for (const child of rows) {
-      if (child.parentJob && !rows.find(parent => parent.job === child.parentJob)?.action) {
+      if (child.kind === "project" && child.action && rows.some(parent => parent.kind === "engagement" && parent.family === child.family && !parent.action && parent.status !== "Already linked")) {
         delete child.action;
         child.status = "Parent needed";
         child.reason = "Resolve the parent work order conflict before confirming this delivery project.";
@@ -199,7 +199,22 @@ export async function reconcileInventory(store: ProjectStore, who: VerifiedIdent
       graph.set(draft.id, draft.delivery);
       return draft;
     });
-    checkDeliveryStructure(graph);
+    // An unrelated legacy orphan must not stop reconciliation of a valid
+    // family. Check the entire connected component of every changed project,
+    // including existing children and ancestors, without editing other trees.
+    const touched = new Set(selected.map(row => row.target!));
+    let previousSize = -1;
+    while (previousSize !== touched.size) {
+      previousSize = touched.size;
+      for (const [id, node] of graph) {
+        const parent = node?.parentId;
+        if (parent && (touched.has(id) || touched.has(parent))) {
+          touched.add(parent);
+          touched.add(id);
+        }
+      }
+    }
+    checkDeliveryStructure(new Map([...graph].filter(([id]) => touched.has(id))));
     const classifiedJobs: string[] = [];
     for (const p of selected) {
       if (!p.action || !p.target || p.parentJob && !change.jobs.includes(p.parentJob)) return conflict();

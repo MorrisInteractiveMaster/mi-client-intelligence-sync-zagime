@@ -1182,8 +1182,13 @@ client.call('${tenant}','workspace').then(workspace=>createRoot(document.getElem
       assert.deepEqual(scopedReport.portfolio.directory[0].projectIds, [persisted.id]);
       assert.equal(scopedReport.portfolio.placements[0].target, "");
       assert.equal(scopedReport.portfolio.placements[0].leadId, contact.id);
-      assert.deepEqual(scopedReport.portfolio.history.map((row: { month: string }) => row.month),
-        ["2026-06", "2026-07", "2026-08", "2026-09", "2026-10"]);
+      // The selected detail month is fixed, but the authorized effort trend rolls
+      // with the server's Regina reporting month, independently of status publications.
+      const [year, monthNumber] = scopedReport.reportingThroughMonth.split("-").map(Number);
+      const expectedTrend = Array.from({ length: 6 }, (_, i) =>
+        new Date(Date.UTC(year, monthNumber - 6 + i, 1)).toISOString().slice(0, 7))
+        .filter(month => month !== "2026-11").map(month => ({ month, seconds: 0 }));
+      assert.deepEqual(scopedReport.portfolio.history, expectedTrend);
       assert.doesNotMatch(JSON.stringify(scopedReport), /INTERNAL-CONTACT|PRIVATE-ATTENTION|PRIVATE-DIRECTORY|UNLINKED-DIRECTORY|INTERNAL-GROUP-REFERENCE/);
       assert.deepEqual((await root.collection("rawTime").doc("synthetic-time").get()).data(), sourceBefore);
 

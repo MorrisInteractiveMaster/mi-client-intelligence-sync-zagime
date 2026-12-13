@@ -105,11 +105,18 @@
   gap: 12px;
   margin-block: 14px;
 }
+.mi-scope-brief:has(> :nth-child(4)) { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+@container briefing (max-width: 1120px) {
+  .mi-scope-brief:has(> :nth-child(4)) > * { grid-column: span 2; }
+}
+@container briefing (max-width: 630px) {
+  .mi-scope-brief:has(> :nth-child(4)) > * { grid-column: 1 / -1; }
+}
 .nordic.secure-shell .mi-v4-client .mi-scope-brief > * { align-content: start; overflow-wrap: anywhere; }
 .nordic.secure-shell .mi-scope-brief .mi-exec-heading { align-items: center; margin-bottom: 10px; }
 .mi-scope-brief .mi-connected-work .mi-progress-arc { width: 58px; }
 .mi-scope-brief .mi-scope-group > p { margin: 12px 0 4px; }
-.nordic.secure-shell .mi-scope-group li button {
+.nordic.secure-shell .mi-v4-client .mi-scope-group li button.exec-text-button {
   width: 100%;
   display: flex;
   justify-content: space-between;

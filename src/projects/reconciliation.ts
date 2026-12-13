@@ -75,7 +75,7 @@ export function proposals(mappings: TimeMapping[], projects: Candidate[], areas:
     if (p.kind === "project" && parent) {
       p.parent = parent.existing ?? parent.name;
       p.parentId = parent.target;
-      if (parent.action && !parent.linked) p.parentJob = parent.job;
+      if (parent.action && parent.action !== "acknowledge") p.parentJob = parent.job;
     }
     if (p.code && plan.some(other => other !== p && other.code === p.code))
       return stop(p, "Mapping conflict", "The same code appears on different source IDs. Review both identities separately.");
@@ -95,7 +95,15 @@ export function proposals(mappings: TimeMapping[], projects: Candidate[], areas:
         existing.delivery.pendingTimeJobcodeId && existing.delivery.pendingTimeJobcodeId !== p.job))
       return stop(p, "Mapping conflict", "The suggested hierarchy differs from the existing project. Review its setup before linking.");
     if (p.linked) {
-      if (!existing || !m.reviewed) return stop(p, "Review required", "Check this legacy association individually. No automatic reassignment.");
+      if (!existing) return stop(p, "Review required", "Review the missing destination before confirming.");
+      // Enrolled pre-catalogue links may point at a real project without
+      // a reviewed classification. Keep that exact project and source anchor.
+      if (!m.reviewed) {
+        p.status = p.previous ? "Rename detected" : "Ready";
+        p.action = "link";
+        p.reason = "Confirm the existing association for staff classification. Source and project IDs stay unchanged.";
+        return;
+      }
       if (p.previous && m.acceptedName !== p.original) {
         p.status = "Rename detected"; p.action = "acknowledge";
       } else p.status = "Already linked";

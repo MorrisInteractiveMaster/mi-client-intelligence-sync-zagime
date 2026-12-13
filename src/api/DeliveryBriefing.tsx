@@ -121,7 +121,7 @@ export function Momentum({ month, insights, onLink }: InsightProps & { month: st
           const label = reportMonth(point.month);
           const caption = <time dateTime={point.month}>{label.slice(0, 3)}</time>;
           if (count === undefined || !isActive && !count) return <span key={point.month} title={label + " · No observations"}>—{caption}</span>;
-          const detail = label + " · " + count + (isActive ? " active of " + point.sample + " projects observed" : " dated milestone completions");
+          const detail = label + " · " + count + (isActive ? " active of " + point.sample + " projects observed" : count === 1 ? " dated milestone completion" : " dated milestone completions");
           return <button type="button" key={point.month} title={detail} aria-label={detail}
             aria-pressed={point.month === selected.month} onClick={() => setPeriod(point.month)}>
             <b>{count}</b><i style={{ blockSize: count / max * 44 }} aria-hidden="true" />{caption}

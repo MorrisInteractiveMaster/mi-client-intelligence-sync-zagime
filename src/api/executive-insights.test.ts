@@ -92,7 +92,7 @@ test("approved observations are monthly, bounded, in Regina time and disappear o
   assert.deepEqual(observePublication({ ...p, published: false }, next.publishedActivity, nov), {});
   assert.deepEqual(publishedActivity([{ month: "2026-12", active: true, internalNotes: "hidden" }, { month: "2026-13", active: true }]),
     [{ month: "2026-12", active: true }]);
-  let history = first.publishedActivity;
+  let history: ReturnType<typeof publishedActivity> | undefined = first.publishedActivity;
   for (let i = 0; i < 35; i++) history = observePublication(p, history, Date.UTC(2027, i, 2)).publishedActivity;
   assert.equal(history?.length, 24);
 });

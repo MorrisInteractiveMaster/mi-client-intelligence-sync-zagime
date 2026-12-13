@@ -41,5 +41,9 @@ test("Missing parent, duplicates, recreated aliases, and conflicting matching pr
   const project = { id:"reviewed", name:"Analysis", status:"planned", published:false, delivery };
   assert.equal(proposals([parent,job], [project], areas)[1].action,"link");
   assert.equal(proposals([parent,job], [project, {...project,id:"other"}], areas)[1].action,undefined);
+  const legacy = proposals([parent,{...job,projectId:"reviewed",mappingState:"linked",reviewed:false}], [project], areas)[1];
+  assert.equal(legacy.target,"reviewed");
+  assert.equal(legacy.action,"link");
+  assert.equal(legacy.parentJob,"1");
   assert.equal(proposals([parent,{...job,projectId:"reviewed",mappingState:"linked",reviewed:true}], [project], areas)[1].status,"Already linked");
 });

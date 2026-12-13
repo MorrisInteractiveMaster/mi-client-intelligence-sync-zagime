@@ -22,7 +22,7 @@ const filters = {
 };
 type Queue = keyof typeof filters;
 function proposalAction(p: PlanRow) {
-  return p.action === "prepare" ? "Create private draft" : p.action === "link" ? "Link existing project" : "Keep current link";
+  return p.action === "prepare" ? "Create private draft" : p.action === "link" ? (p.linked ? "Confirm current project" : "Link existing project") : "Keep current link";
 }
 
 function Review({ row }: { row: PlanRow }) {
@@ -129,7 +129,10 @@ export function ReconciliationCentre({ client, tenant, month, status, portfolio,
             <strong>{row.original}</strong>
             <small>{row.department && row.department + " · "}{row.existing ?? (row.kind === "engagement" ? "Parent Project" : row.kind === "project" ? "Delivery Project" : "Individual review")} · {reportHours(row.impact.seconds)} h recorded</small>
             {row.previous && <small>Previous name · {row.previous}</small>}
-            {row.reason && <small>{row.reason}</small>}</div>
+            {row.reason && <small>{row.reason}</small>}
+            {!row.action && row.status === "Mapping conflict" && <details className="rc-review-conflict">
+              <summary>Compare current and proposed setup</summary><Review row={row}/>
+            </details>}</div>
             {row.action && canManage && <button type="button" disabled={busy} onClick={() => select(eligible([...(row.parentJob && parent ? [parent] : []), row]))}>
               {row.parentJob ? "Review with parent" : "Review proposal"}</button>}
             {row.existing && row.target && <PlatformLink href={periodHref("/workspace/projects/" + row.target, month)}>Open project <ArrowUpRight size={14}/></PlatformLink>}

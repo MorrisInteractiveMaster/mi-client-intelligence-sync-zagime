@@ -51,17 +51,21 @@ test("Time search, choices, counts and cursor cover a complete period without ex
   batch.set(root.collection("memberships").doc(key("client")), { schemaVersion: 2, subject: "client", tenantId: tenant, role: "client", approved: true, enabled: true, projectIds: ["synthetic-delivery"] });
   await batch.commit();
   const now = Date.now();
-  const server = apiServer(undefined as unknown as ReportingBackend, {
-    projects: new ProjectBackend(new ProjectStore(runtime.db), { async verify(token) {
-      const subject = token.slice(7);
-      return { subject, issuer: "fixture", audience: "fixture", expiresAt: now + 60_000, revoked: false, disabled: false,
-        ...(subject === "staff" ? { corporatePolicy: true, staffTenantId: tenant } : {}) };
-    } }, { issuer: "fixture", audience: "fixture", now: () => now }),
-  });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const api = `http://127.0.0.1:${(server.address() as { port: number }).port}/api/v2/tenants/${tenant}/`;
-  const request = (endpoint: string, subject = "staff") => fetch(api + endpoint, { headers: { authorization: "Bearer " + subject } });
+  const startSession = async () => {
+    const server = apiServer(undefined as unknown as ReportingBackend, {
+      projects: new ProjectBackend(new ProjectStore(runtime.db), { async verify(token) {
+        const subject = token.slice(7);
+        return { subject, issuer: "fixture", audience: "fixture", expiresAt: now + 60_000, revoked: false, disabled: false,
+          ...(subject === "staff" ? { corporatePolicy: true, staffTenantId: tenant } : {}) };
+      } }, { issuer: "fixture", audience: "fixture", now: () => now }),
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const api = `http://127.0.0.1:${(server.address() as { port: number }).port}/api/v2/tenants/${tenant}/`;
+    return { server, api };
+  };
+  let session = await startSession();
+  const request = (endpoint: string, subject = "staff") => fetch(session.api + endpoint, { headers: { authorization: "Bearer " + subject } });
   async function sources(filters: Record<string, string> = {}) {
     const response = await request("sources?" + new URLSearchParams({ month: period, ...filters }));
     assert.equal(response.status, 200, await response.clone().text());
@@ -172,6 +176,11 @@ test("Time search, choices, counts and cursor cover a complete period without ex
     assert.ok(parentMapped.sources!.every(row => row.reportingParentId === "synthetic-planning" && row.mappingStatus === "parent"));
     assert.equal((await sources({ month: sortMonth, parent: "missing-parent", mapping: "parent" })).sourceSummary?.matched, 0);
     assert.equal((await request(`sources?month=${sortMonth}&mapping=unknown`)).status, 400);
+    // Rate limits are per remote IP. Give the queue suite a separate server session
+    // while retaining the same emulator data and the full production limit.
+    session.server.close();
+    await once(session.server, "close");
+    session = await startSession();
     assert.equal((await request(`sources?month=${sortMonth}&queue=unknown`)).status, 400);
     assert.equal((await request(`sources?month=${period}&queue=exceptions`, "client")).status, 403);
     const reviewPage = await sources({ queue: "exceptions" });
@@ -201,8 +210,8 @@ test("Time search, choices, counts and cursor cover a complete period without ex
     assert.equal((await sources({ queue: "remaining" })).sourceSummary?.matched, 31);
     assert.equal((await sources({ queue: "all" })).sourceSummary?.matched, 33);
   } finally {
-    server.close();
-    await once(server, "close");
+    session.server.close();
+    await once(session.server, "close");
     await runtime.close();
   }
 });

@@ -79,7 +79,7 @@ export async function verifyClientInsights(page: Page, root: DocumentReference, 
     await page.setViewportSize({ width: 1440, height: 900 });
     await captureBaseline(page, folder, "leadership", ".mi-v4-stack-list");
     await momentum.getByRole("button", { name: "Milestones completed" }).click();
-    await momentum.getByRole("button", { name: "November 2026 · 1 dated milestone completions" }).waitFor();
+    await momentum.getByRole("button", { name: "November 2026 · 1 dated milestone completion" }).waitFor();
     await momentum.scrollIntoViewIfNeeded();
     await capture("momentum");
     await momentum.getByRole("button", { name: "1 completed", exact: true }).click();

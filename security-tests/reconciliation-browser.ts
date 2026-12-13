@@ -43,7 +43,9 @@ export async function verifyReconciliation(page: Page, root: DocumentReference, 
   await parent.getByRole("button",{name:"Review proposal"}).click();
   await dialog.getByLabel("Project manager for new drafts").selectOption("consultant");
   await shot("review-rename");
+  const saved = page.waitForResponse(r => r.url().endsWith("time/reconcile") && r.request().method() === "POST");
   await dialog.getByRole("button",{name:/Confirm reconciliation/}).click();
+  assert.equal((await saved).status(),200,"A separate legacy project needing repair must not block a valid family");
   await page.getByText(/1 reconciled/).waitFor();
   assert.equal((await root.collection("projects").doc(anchor("801")).get()).get("delivery.kind"),"engagement");
   await page.goto(route("/workspace/projects/new"));
