@@ -64,7 +64,13 @@ export const sourceMappingLabels = {
 } as const;
 export type SourceMappingStatus = keyof typeof sourceMappingLabels;
 export type SourceStatus = typeof sourceStatuses[number];
+export const sourceQueues = {
+  exceptions: "Needs attention", remaining: "Remaining time", mapping: "Mapping review",
+  corrections: "Source corrections", automatic: "Awaiting approval", all: "All entries",
+} as const;
+export type SourceQueue = keyof typeof sourceQueues;
 export interface SourceFilters {
+  queue?: SourceQueue;
   sort?: TimeEntrySortField;
   direction?: SortDirection;
   workOrder?: string;
@@ -104,6 +110,7 @@ export interface SourceHoursGroup extends SourceHours {
 export interface SourceSummary {
   visibleColumns?: { consultant: boolean; notes: boolean };
   monthTotal: number;
+  queues?: Record<SourceQueue, number>;
   matched: number;
   counts: Record<SourceStatus, number> & { total: number; remaining: number };
   workOrders: { id: string; label: string }[];

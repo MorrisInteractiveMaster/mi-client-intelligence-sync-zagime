@@ -1,6 +1,6 @@
 import { ManagementDialog } from "./ManagementDialog";
 import { Check, ClipboardList, ShieldAlert } from "lucide-react";
-import { useEffect, useId, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { deliveryDefaults, measureDelivery, type Delivery } from "../projects/delivery";
 import { milestoneTemplates } from "../projects/milestone-templates";
 import {
@@ -39,7 +39,8 @@ function isMiscellaneous(areaId: string | undefined, areas?: ServiceArea[]) {
   return [areaId, departmentName(areaId, areas)].some(value => /^misc(?:ellaneous)?\.?$/i.test(value?.trim() ?? ""));
 }
 
-export function ProjectManagement({ client, tenant, selected, projects, areas, canPublish, onSelect, onSetup, onDirty, onDenied, onSaved }: {
+export function ProjectManagement({ client, tenant, selected, projects, areas, canPublish, onSelect, onSetup, onDirty, onDenied, onSaved, deletionAction }: {
+  deletionAction?: ReactNode;
   client: SecuredApiClient;
   tenant: string;
   selected?: string | null;
@@ -74,6 +75,7 @@ export function ProjectManagement({ client, tenant, selected, projects, areas, c
     </div>
     {Boolean(summary?.pendingMappedEffort?.monthly) && <p>{reportHours(summary!.pendingMappedEffort!.monthly)} h automatically classified and awaiting approval in the selected month.</p>}
     {selected ? <ProgressEditor key={selected} id={selected} path={path} client={client} tenant={tenant} areas={areas}
+      deletionAction={deletionAction}
       legacyArea={summary?.reportPreview?.placement?.areaId}
       canPublish={canPublish} onSetup={onSetup} onDirty={onDirty} onDenied={onDenied} onSaved={onSaved} /> :
       <div className="mi-project-management-empty"><ClipboardList aria-hidden="true" size={28} />
@@ -86,7 +88,8 @@ type PendingAction = { type: "project-completed" | "project-blocked" | "publish"
   { type: "milestone-completed" | "milestone-blocked"; milestone: ProjectMilestone };
 const emptyBlocker = { active: false, message: "", internal: "" };
 
-function ProgressEditor({ id, path, client, tenant, areas, legacyArea, canPublish, onSetup, onDirty, onDenied, onSaved }: {
+function ProgressEditor({ id, path, client, tenant, areas, legacyArea, canPublish, onSetup, onDirty, onDenied, onSaved, deletionAction }: {
+  deletionAction?: ReactNode;
   id: string; path: string[]; client: SecuredApiClient; tenant: string; areas?: ServiceArea[]; legacyArea?: string; canPublish: boolean;
   onSetup: (id: string) => void; onDirty: (dirty: boolean) => void; onDenied: () => void; onSaved: () => void;
 }) {
@@ -212,7 +215,10 @@ function ProgressEditor({ id, path, client, tenant, areas, legacyArea, canPublis
         <p className="mi-management-subtitle">{project.workOrderReference && project.workOrderReference + " · "}
           {project.published ? (detail?.draft ? "Published · Draft changes" : "Published") : "Private project"}</p>
       </div>
-      <button type="button" className="secure-secondary" onClick={() => onSetup(id)}>Project setup</button>
+      <div className="secure-actions">
+        <button type="button" className="secure-secondary" onClick={() => onSetup(id)}>Project setup</button>
+        {!busy && deletionAction}
+      </div>
     </header>
     <section className="mi-management-progress" aria-labelledby={rangeId + "-section"}>
       <div className="mi-management-heading">

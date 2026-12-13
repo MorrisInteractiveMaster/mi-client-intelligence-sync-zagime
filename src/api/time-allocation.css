@@ -208,8 +208,8 @@
 .time-col-select { width: 40px; }
 .time-col-date { width: 101px; }
 .time-col-consultant { width: 128px; }
-.time-col-work-order { width: 117px; }
-.time-col-hours { width: 88px; }
+.time-col-work-order { width: 138px; }
+.time-col-hours { width: 83px; }
 .time-col-reporting { width: 94px; }
 .time-col-assignment { width: 120px; }
 .time-col-status { width: 120px; }
@@ -344,3 +344,53 @@
 @media (max-width: 525px) {
   .time-alloc-drawer .time-source-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+.mi-time-queues {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px;
+}
+.nordic.secure-shell .delivery-allocation .mi-time-queues button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+  border-radius: 10px; border: 1px solid var(--mi-time-line);
+  background: var(--mi-time-surface); color: var(--mi-time-ink);
+  margin: 0; min-height: 40px; padding: 6px 10px;
+  font-size: .82rem; font-weight: 620; line-height: 1.25;
+}
+.nordic.secure-shell .delivery-allocation .mi-time-queues button:is(:hover, :focus-visible) {
+  background: var(--mi-time-soft);
+}
+.nordic.secure-shell .delivery-allocation .mi-time-queues button[aria-pressed="true"] {
+  border-color: light-dark(#173f61, #bbdcfa);
+  background: light-dark(#173f61, #bbdcfa); color: light-dark(white, #0c2339);
+}
+.mi-time-queues button span {
+  font-variant-numeric: tabular-nums; background: color-mix(in srgb, currentColor 12%, transparent);
+  border-radius: 7px; padding: 2px 6px;
+}
+.nordic.secure-shell .time-workbench-controls p.time-queue-hint { margin: 0; font-size: .83rem; color: var(--mi-time-muted); line-height: 1.4; }
+@container mi-time (max-width: 650px) {
+  .mi-time-queues { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); }
+  .nordic.secure-shell .delivery-allocation .mi-time-queues button {
+    min-height: 44px; height: 100%; min-width: 0; justify-content: space-between;
+    text-align: left; padding-inline: 8px; gap: 4px; overflow-wrap: anywhere;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .mi-time-queues button { transition: background-color .16s ease, color .16s ease; }
+}
+
+.nordic.secure-shell .delivery-allocation .mi-banner-context { align-items: flex-end; }
+.nordic.secure-shell .delivery-allocation .time-history-toolbar > :is(label, div) { gap: 4px; }
+.nordic.secure-shell .delivery-allocation .time-history-toolbar :is(div, label) > label,
+.nordic.secure-shell .delivery-allocation .time-history-toolbar > label { font-size: .88rem; line-height: 1.4; }
+.nordic.secure-shell .delivery-allocation .time-history-toolbar .time-period-options > summary {
+  border-radius: 7px; min-height: 42px; padding-block: 10px;
+}
+.nordic.secure-shell .time-alloc-drawer .time-source-summary > div { align-content: start; }
+.nordic.secure-shell .time-alloc-drawer .time-destination > .mi-combobox .mi-combobox-input input {
+  margin: 0; padding-inline: 0; background: transparent; border: 0; box-shadow: none;
+}
+.nordic.secure-shell .time-alloc-drawer .time-destination > .mi-combobox .mi-combobox-input:focus-within {
+  outline: 2px solid var(--mi-time-ink); outline-offset: 2px;
+}
+.nordic.secure-shell .time-alloc-drawer .time-destination > .mi-combobox .mi-combobox-input input:focus-visible { outline: 0; }
+.nordic.secure-shell .time-alloc-drawer .time-drawer-notes > span { font-size: .78rem; }

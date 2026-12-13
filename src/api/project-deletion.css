@@ -1,0 +1,63 @@
+.secure-shell dialog.mi-picker-dialog:has(.mi-project-purge) {
+  width: min(34rem, calc(100% - 1.25rem));
+  padding: clamp(1rem, 3vw, 1.5rem);
+}
+.secure-shell dialog.mi-picker-dialog:has(.mi-project-purge) > header {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  border: none;
+  padding: 0;
+  margin: 0 0 .625rem;
+}
+.secure-shell dialog.mi-picker-dialog:has(.mi-project-purge) h3 { font-size: 1.125rem; line-height: 1.25; }
+.secure-shell .mi-project-purge {
+  --danger: light-dark(#982d36, #ffb9bd);
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  display: grid;
+  gap: .875rem;
+  overflow-wrap: anywhere;
+  font-size: .9rem;
+  line-height: 1.45;
+}
+.secure-shell .mi-project-purge :is(h4, p, dl, ul, footer, dd) { margin: 0; color: inherit; font-size: inherit; }
+.secure-shell .mi-project-purge h4 { font-size: 1.05rem; }
+.mi-project-purge dl {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  border-radius: 12px;
+  background: light-dark(#eff4f9, #1f3851);
+  gap: .65rem;
+  padding: .875rem;
+}
+.secure-shell .mi-project-purge dt { color: light-dark(#4a5f71, #c0d2e5); font-size: .8rem; }
+.secure-shell .mi-project-purge :is(dd, label) { font-weight: 650; }
+.secure-shell .mi-project-purge label { display: grid; gap: .65rem; margin: 0; }
+.mi-project-purge label input { width: 100%; min-width: 0; }
+.secure-shell .mi-project-purge .mi-purge-status { display:flex; align-items:center; gap:.5rem; font-weight:700; color:var(--danger); }
+.mi-project-purge ul { list-style: none; padding: 0; }
+.mi-project-purge li { padding: .5rem 0; }
+.mi-project-purge li + li { border-top: 1px solid light-dark(#d5e1ed,#49617a); }
+.secure-shell .mi-project-purge li strong { font-size: inherit; color: inherit; }
+.secure-shell .mi-project-purge a { color: light-dark(#10588c,#a9d6ff); text-underline-offset: 3px; font-weight: 600; }
+.mi-project-purge li a { display: block; padding-block: .25rem; }
+.secure-shell .mi-project-purge button.mi-purge-confirm {
+  display: inline-flex;
+  gap: .45rem;
+  align-items: center;
+  background: #9c2530;
+  color: #fff;
+  border-color: transparent;
+}
+.secure-shell .mi-project-purge button.mi-purge-confirm:enabled:hover { background: #781621; }
+.secure-shell :is(.mi-management-heading, .secure-actions) button.mi-review-deletion {
+  display: inline-flex;
+  align-items: center;
+  gap: .4rem;
+  color: light-dark(#982d36,#ffbcc2);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .mi-picker-dialog[open]:has(.mi-project-purge) { animation: mi-purge-in .16s ease-out; }
+  @keyframes mi-purge-in { from { opacity: 0; transform: translateY(.5rem); } }
+}

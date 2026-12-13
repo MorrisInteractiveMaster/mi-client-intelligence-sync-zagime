@@ -117,11 +117,11 @@ export class QboInvoices {
   }
   private bindingScope(scope: string, binding: Binding) { return digest(scope + ":" + binding.id); }
   private async projectChoices(tx: Transaction, root: DocumentReference): Promise<QboProjectChoice[]> {
-    const docs = (await tx.get(root.collection("projects").limit(601))).docs;
+    const docs = (await tx.get(root.collection("projects").where("schemaVersion", "==", 2).limit(601))).docs;
     if (docs.length > 600) throw Error("QBO internal project inventory too large");
     return docs.flatMap(doc => {
       const p = doc.data();
-      if (p.tenantId !== root.id || p.schemaVersion !== 2 || p.id !== doc.id || typeof p.name !== "string") return [];
+      if (p.timeAnchorOnly === true || p.tenantId !== root.id || p.schemaVersion !== 2 || p.id !== doc.id || typeof p.name !== "string") return [];
       const workOrder = typeof p.workOrderReference === "string" ? singleWorkOrder(p.workOrderReference) : undefined;
       return [{ id: doc.id, name: p.name, ...(workOrder && { workOrder }) }];
     }).sort((a, b) => a.name.localeCompare(b.name));

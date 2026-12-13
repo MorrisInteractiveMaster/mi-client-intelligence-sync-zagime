@@ -31,6 +31,14 @@ export interface ProjectUpdate {
 export interface ProjectDeletionReview {
   revision: number;
   name: string;
+  code: string | null;
+  children: { id: string; name: string; draft: boolean }[];
+  workOrders: string[];
+  moreChildren: boolean;
+  moreWorkOrders: boolean;
+  placement: boolean;
+  directoryLinks: number;
+  pendingWorkOrder: boolean;
   kind: "engagement" | "service-area" | "project";
   published: boolean;
   blockers: string[];
@@ -151,6 +159,7 @@ export interface ProjectReport {
     blocker?: { active: boolean; message: string; resolvedOn?: string };
     completedOn?: string;
     activityDates?: string[];
+    publishedActivity?: { month: string; active: boolean }[];
   }>;
   projects: (Omit<
     ProjectView,

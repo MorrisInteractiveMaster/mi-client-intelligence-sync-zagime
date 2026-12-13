@@ -3,7 +3,7 @@ import { readFile, stat } from "node:fs/promises";
 import { checkHierarchy, MAX_DELIVERY_PROJECTS, parseDelivery } from "../src/projects/delivery";
 
 interface Snapshot {
-  projects: { id: string; schemaVersion: number; delivery?: unknown }[];
+  projects: { id: string; schemaVersion: number; purged?: true; timeAnchorOnly?: boolean; delivery?: unknown }[];
   rawTime: { record: { id: string; seconds: number; sourceWorkOrderId: string; revision: string }; deleted?: boolean }[];
   timeMappings: { account: string; jobcodeId: string; projectId: string; scopeProjectId?: string }[];
   allocationHeads: { sourceId: string; portions: { projectId: string; seconds: number }[]; appliedPortions?: { projectId: string; seconds: number }[]; needsReview?: boolean }[];
@@ -14,8 +14,9 @@ export function inspectDeliverySnapshot(value: unknown) {
   for (const key of ["projects", "rawTime", "timeMappings", "allocationHeads"] as const) {
     if (!Array.isArray(snapshot[key])) throw Error("Invalid snapshot collection " + key);
   }
-  const graph = new Map(snapshot.projects.filter(p => p.schemaVersion === 2).map(p => [p.id, p.delivery ? parseDelivery(p.delivery).parentId : undefined]));
-  if (graph.size !== snapshot.projects.length || graph.size > MAX_DELIVERY_PROJECTS) throw Error("Review legacy schema, duplicate IDs or hierarchy capacity");
+  const projects = snapshot.projects.filter(p => !(p.purged === true && Object.keys(p).every(k => k === "id" || k === "purged")));
+  const graph = new Map(projects.filter(p => p.schemaVersion === 2).map(p => [p.id, p.delivery ? parseDelivery(p.delivery).parentId : undefined]));
+  if (graph.size !== projects.length || graph.size > MAX_DELIVERY_PROJECTS) throw Error("Review legacy schema, duplicate IDs or hierarchy capacity");
   checkHierarchy(graph);
   const raw = new Map(snapshot.rawTime.map(envelope => [envelope.record.id, envelope]));
   if (raw.size !== snapshot.rawTime.length) throw Error("Duplicate raw time identity");
@@ -49,7 +50,7 @@ export function inspectDeliverySnapshot(value: unknown) {
     id, envelope.record.sourceWorkOrderId, envelope.record.revision, envelope.record.seconds, Boolean(envelope.deleted),
   ]);
   return {
-    readOnly: true, projects: graph.size, projectsWithDelivery: snapshot.projects.filter(p => p.delivery).length,
+    readOnly: true, projects: projects.filter(p => !p.timeAnchorOnly).length, projectsWithDelivery: snapshot.projects.filter(p => p.delivery).length,
     workOrders: orders.size, sourceEntries: raw.size, recordedSeconds, allocatedSeconds,
     unallocatedSeconds: recordedSeconds - allocatedSeconds,
     correctionsForReview: snapshot.allocationHeads.filter(head => head.needsReview).length, attribution,

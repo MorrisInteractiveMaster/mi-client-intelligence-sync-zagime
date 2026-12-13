@@ -20,6 +20,8 @@ export type TimeMappingRecord = {
   scopeProjectId?: string;
   catalog?: string;
   reviewedAttribution?: true;
+  aliases?: string[];
+  acceptedName?: string;
   sourceJob?: TimeJobcode & { missing: boolean };
   sourceProject?: TimeProjectMetadata;
   verifiedSourceProjectId?: string;
@@ -182,10 +184,11 @@ export async function reconcileTimeCatalog(
           createdBy: timeSystemActor,
           updatedBy: timeSystemActor,
         };
-        tx.create(root.collection("projects").doc(projectId), p);
+        // Source accounting needs a permanent anchor. It becomes a draft only by reviewed adoption.
+        tx.create(root.collection("projects").doc(projectId), { ...p, timeAnchorOnly: true });
         tx.create(
           root.collection("projectViews").doc(projectId),
-          projectView(p, 0),
+          { ...projectView(p, 0), timeAnchorOnly: true },
         );
         registered++;
       }
@@ -202,6 +205,11 @@ export async function reconcileTimeCatalog(
           : {}),
       };
       if (!isDeepStrictEqual(prior, mapping)) {
+        const previous = old?.sourceJob?.name;
+        if (previous && previous !== job.name) {
+          mapping.aliases = [...(old?.aliases ?? []).filter(label => label !== previous), previous].slice(-24);
+          audited(projectId, "time-work-order-renamed");
+        }
         tx.set(refs[i], mapping, { merge: true });
         audited(
           projectId,

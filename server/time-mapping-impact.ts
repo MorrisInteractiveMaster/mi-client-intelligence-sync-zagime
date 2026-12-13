@@ -42,7 +42,7 @@ export async function timeMappingImpact(tx: Transaction, root: DocumentReference
     const state = refs.length ? await tx.getAll(...refs) : [];
     for (const [index, doc] of scoped.entries()) {
       const head = state[index * 2].data();
-      const auto = state[index * 2 + 1].data();
+      const auto = state[index * 2 + 1].get("retired") ? undefined : state[index * 2 + 1].data();
       const raw = doc.get("record");
       const external = doc.get("externalId");
       fingerprint.update(JSON.stringify([doc.id, raw.revision, raw.seconds, raw.date, doc.get("deleted"), head?.revision, head?.sourceRevision,

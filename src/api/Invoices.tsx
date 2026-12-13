@@ -9,6 +9,7 @@ import { PlatformLink } from "./PlatformHome";
 import { QboCustomerSetup } from "./QboCustomerSetup";
 import { ageOf, category, InvoiceIntelligence, money, remaining, settled, totals } from "./InvoiceIntelligence";
 import { InvoicePdfActions } from "./InvoicePdf";
+import { ClientInvoices } from "./ClientInvoices";
 import { InvoiceFinanceAccess } from "./InvoiceFinanceAccess";
 import "./invoices.css";
 import "./invoice-intelligence.css";
@@ -65,9 +66,16 @@ const syncDate = new Intl.DateTimeFormat("en-CA", {
   dateStyle: "medium", timeStyle: "short", timeZone: "America/Regina",
 });
 
-export function Invoices({ client, tenant, staff, model, bannerActions }: {
+type InvoiceProps = {
   client: SecuredApiClient; tenant: string; staff?: boolean; model: ReturnType<typeof useInvoices>; bannerActions?: ReactNode;
-}) {
+};
+
+export function Invoices(props: InvoiceProps) {
+  if (props.staff) return <StaffInvoices {...props} />;
+  return <ClientInvoices client={props.client} tenant={props.tenant} {...props.model} actions={props.bannerActions} />;
+}
+
+function StaffInvoices({ client, tenant, staff, model, bannerActions }: InvoiceProps) {
   const location = usePortalLocation();
   const { view, error, reload } = model;
   const [busy, setBusy] = useState(false);

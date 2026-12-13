@@ -1,0 +1,75 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { firebaseRuntime } from "../server/firebase";
+import { ProjectStore } from "../server/project-workspace";
+import { seedProjectSynthetic } from "../server/project-operator";
+import { TimeClient } from "../server/time-client";
+import { TimeSync } from "../server/time-sync";
+import { key } from "../server/firestore-store";
+import { restrictQboFirestore } from "./qbo-firestore-role";
+import { seedInventory } from "./reconciliation-fixture";
+
+test("Enrolled catalogue → reviewed family → private drafts → resumable classification under the six-permission role", async () => {
+  const runtime = firebaseRuntime("emulator","demo-mi-security","mi-client-staging");
+  const tenant = "synthetic-reconciliation", root = runtime.db.collection("tenants").doc(tenant);
+  const who = { subject:"time-operator", staffTenantId:tenant, corporatePolicy:true, issuer:"test", audience:"test",
+    expiresAt:Date.now()+100000, disabled:false, revoked:false };
+  try {
+    await seedProjectSynthetic(runtime.db, tenant, true);
+    const guard = restrictQboFirestore(runtime.db);
+    const {account,parent,anchor,added,rawIds,jobs,discover,ref} = await seedInventory(root);
+    const store = new ProjectStore(runtime.db, "time-operator");
+    const service = new TimeSync(store, { tenant, account, customerParentId:parent, admin:who.subject, from:"2026-01-01",
+      userId:"42", clientUrl:"fixture" }, new TimeClient(async () => { throw Error("No provider calls"); }));
+    const plan = () => service.reconcile(tenant,who);
+    const before = await plan();
+    assert.equal(added,10);
+    assert.equal(before.rows.length,10);
+    assert.equal(before.rows.find(r=>r.job==="801")?.previous, "WO1267 – Regular Consulting");
+    assert.equal(before.rows.find(r=>r.job==="806")?.status,"Department needed");
+    assert.equal(before.rows.find(r=>r.job==="810")?.status,"Review required");
+    assert.equal(before.rows.find(r=>r.job==="804")?.impact.total,0);
+    assert.equal((await store.page(tenant,who,"projects",{month:"2026-11",limit:25,search:""})).projects?.length,2);
+    const change = { version:before.version, jobs:["801","802"], manager:"consultant" };
+    await assert.rejects(service.reconcile("synthetic-outside",who),/Forbidden/);
+    await assert.rejects(service.reconcile(tenant,{...who,subject:"staff"},change),/Forbidden/);
+    await assert.rejects(service.reconcile(tenant,{...who,corporatePolicy:false}),/Forbidden/);
+    await assert.rejects(service.reconcile(tenant,who,{...change,jobs:["802"]}),/conflict/);
+    const head = root.collection("allocationHeads").doc(rawIds[1]);
+    const split = {sourceRevision:"v1",revision:2,portions:[{projectId:"synthetic-planning",seconds:400},{projectId:"synthetic-delivery",seconds:501}]};
+    await head.set(split);
+    await assert.rejects(service.reconcile(tenant,who,change),/conflict/);
+    const latest = await plan();
+    assert.equal(latest.rows.find(p=>p.job==="802")?.impact.split,1);
+    await service.reconcile(tenant, who, {version:latest.version,code:"DSHBRD",area:"miscellaneous"});
+    const ready = await plan();
+    const all = { ...change,version:ready.version,jobs:ready.rows.filter(p=>p.action).map(p=>p.job) };
+    assert.equal(all.jobs.length,9);
+    const applied = await service.reconcile(tenant,who,all);
+    assert.equal(applied.classifiedJobs?.length,7);
+    await assert.rejects(service.reconcile(tenant,who,all),/conflict/);
+    assert.equal((await plan()).rows.filter(p=>p.action).length,0);
+    const project = await root.collection("projects").doc(anchor("802")).get();
+    assert.equal(project.get("delivery.parentId"),anchor("801"));
+    assert.equal(project.get("delivery.areaId"),"hr");
+    assert.equal(project.get("published"),false);
+    assert.equal((await root.collection("projects").doc(anchor("806")).get()).get("delivery.areaId"),"miscellaneous");
+    const batch = await service.applyHistoricalMapping(tenant,who,"802");
+    assert.equal(batch.progress?.examined,60);
+    const finish = await service.applyHistoricalMapping(tenant,who,"802");
+    assert.equal(finish.progress?.done,true);
+    assert.equal(finish.progress?.seconds,65*901);
+    assert.equal((await service.applyHistoricalMapping(tenant,who,"802")).classified,0);
+    assert.deepEqual((await head.get()).data(),split);
+    for (const id of rawIds.slice(0,2)) assert.equal((await root.collection("automaticTimeAllocations").doc(id).get()).exists,false);
+    assert.equal((await root.collection("automaticTimeAllocations").get()).size,65);
+    assert.equal((await service.status(tenant,who,"2026-11")).recordedSeconds,67*901);
+    jobs[1].name = "WO1267-FIN.9 — Reclassified";
+    await ref.update({run:"demo",expires:Date.now()+90000});
+    assert.equal(await discover(),0);
+    await ref.update({run:null,expires:0});
+    assert.equal((await plan()).rows.find(r=>r.job==="802")?.status,"Mapping conflict");
+    assert.equal((await root.collection("timeMappings").doc(key(account,"802")).get()).get("projectId"),anchor("802"));
+    assert.deepEqual(guard.denied,[]);
+  } finally { await runtime.close(); }
+});

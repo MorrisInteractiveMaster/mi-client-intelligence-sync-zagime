@@ -1,0 +1,192 @@
+.mi-v4-client .mi-client-cockpit, .mi-v4-client .mi-scope-brief {
+  container: briefing / inline-size;
+  font-variant-numeric: tabular-nums;
+}
+.mi-v4-client .mi-client-cockpit .mi-signal-card {
+  --accent: var(--mi-status-color, var(--mi-insight-fill));
+  border-color: var(--mi-client-line);
+  box-shadow: 0 2px 3px #112d4410, 0 6px 14px #112d4407, inset 0 1px #ffffff26;
+  background: linear-gradient(120deg, color-mix(in srgb, var(--accent) 7%, var(--mi-client-surface)), var(--mi-client-surface) 75%);
+}
+.mi-v4-client .mi-signal-card .mi-signal-glyph {
+  border: 1px solid color-mix(in srgb, var(--mi-status-color) 18%, transparent);
+  box-shadow: inset 0 1px #ffffff4d, 0 3px 5px #0d304411;
+}
+.mi-client-cockpit .mi-leadership-snapshot {
+  background: radial-gradient(ellipse at right top, color-mix(in srgb, var(--mi-cockpit-blue) 10%, transparent), transparent 70%), var(--mi-client-surface);
+  grid-template-columns: minmax(0, 1fr);
+}
+.mi-client-cockpit .mi-leadership-intro h2 { margin: 0; color: var(--mi-client-ink); }
+.mi-client-cockpit .mi-leadership-intro p, .mi-scope-brief p, .mi-client-cockpit .mi-momentum > p {
+  color: var(--mi-client-muted);
+  font-size: .84rem;
+  line-height: 1.5;
+  margin: 4px 0 10px;
+}
+.mi-client-cockpit .mi-status-wheel svg, .mi-v4-client .mi-progress-arc svg {
+  filter: drop-shadow(0 2px 2px #09264126);
+}
+.mi-v4-client .mi-insight-leaders {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.mi-insight-leaders > div {
+  border-inline-start: 3px solid var(--mi-cockpit-teal);
+  padding-inline-start: 12px;
+}
+.mi-insight-leaders > div + div { border-color: var(--mi-cockpit-blue); }
+.mi-insight-leaders small, .mi-insight-leaders > div > div, .mi-linked-groups, .mi-scope-brief h3 {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+.mi-insight-leaders small { color: var(--mi-client-muted); font-size: .77rem; }
+.nordic.secure-shell .mi-v4-client :is(.mi-insight-leaders, .mi-linked-groups, .mi-brief-events, .mi-momentum-chart) button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 38px;
+  min-width: 0;
+  max-width: 100%;
+  margin: 0;
+  padding: 4px 6px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  box-shadow: none;
+  font: inherit;
+  font-size: .85rem;
+  font-weight: 660;
+  line-height: 1.3;
+  color: var(--mi-client-ink);
+  white-space: normal;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.nordic.secure-shell .mi-v4-client :is(.mi-insight-leaders,.mi-linked-groups) button b {
+  display: inline-grid;
+  place-content: center;
+  flex-shrink: 0;
+  min-width: 24px;
+  padding: 4px;
+  border-radius: 8px;
+  color: var(--mi-client-ink);
+  background: var(--mi-cockpit-quiet);
+  font-size: .8rem;
+}
+.nordic.secure-shell .mi-v4-client .mi-linked-groups button {
+  border-color: var(--mi-client-line);
+  padding-inline: 10px;
+}
+.nordic.secure-shell .mi-v4-client :is(.mi-insight-leaders,.mi-linked-groups,.mi-brief-events,.mi-momentum-chart) button:is([aria-pressed=true],:hover,:focus-visible) {
+  border-color: var(--mi-insight-fill);
+  background: var(--mi-insight-selected);
+}
+.mi-v4-client .mi-brief-events, .mi-v4-client .mi-scope-group ul {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.mi-brief-events li + li, .mi-scope-group li + li { border-top: 1px solid var(--mi-client-line); }
+.nordic.secure-shell .mi-v4-client .mi-brief-events button {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) 16px;
+  width: 100%;
+  padding-block: 10px;
+  gap: 12px;
+}
+.mi-brief-events time { font-size: .8rem; color: var(--mi-cockpit-blue); }
+.mi-brief-events small { display: block; color: var(--mi-client-muted); margin-top: 3px; font-size: .76rem; font-weight: 500; }
+.mi-scope-brief {
+  display: grid;
+  grid-template-columns: repeat(auto-fit,minmax(min(100%, 22rem),1fr));
+  gap: 12px;
+  margin-block: 14px;
+}
+.nordic.secure-shell .mi-v4-client .mi-scope-brief > * { align-content: start; overflow-wrap: anywhere; }
+.nordic.secure-shell .mi-scope-brief .mi-exec-heading { align-items: center; margin-bottom: 10px; }
+.mi-scope-brief .mi-connected-work .mi-progress-arc { width: 58px; }
+.mi-scope-brief .mi-scope-group > p { margin: 12px 0 4px; }
+.nordic.secure-shell .mi-scope-group li button {
+  width: 100%;
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  text-align: left;
+  color: var(--mi-client-ink);
+  min-height: 40px;
+  font-size: .85rem;
+  white-space: normal;
+}
+.mi-scope-group li b { flex-shrink: 0; color: var(--mi-cockpit-blue); }
+.mi-momentum-chart { display: grid; grid-template-columns: repeat(6,minmax(0,1fr)); gap: 2px; margin-block: 12px; }
+.nordic.secure-shell .mi-v4-client .mi-momentum-chart :is(button,span) {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 0;
+  color: var(--mi-client-muted);
+  font-size: .75rem;
+}
+.mi-v4-client .mi-momentum-chart i {
+  width: min(24px,60%);
+  background: linear-gradient(180deg,var(--mi-cockpit-teal),var(--mi-cockpit-blue));
+  border-radius: 6px 6px 2px 2px;
+}
+.mi-v4-client .mi-momentum-chart b { color: var(--mi-client-ink); }
+.mi-v4-client .mi-observation { margin-block-start: 8px; }
+.mi-v4-client .mi-observation summary { cursor: pointer; font-size: .84rem; font-weight: 660; }
+.nordic.secure-shell .mi-v4-client .mi-observation .exec-text-button { display: flex; font-size: .8rem; }
+.mi-v4-client .mi-momentum > p.mi-momentum-key { font-size: .77rem; }
+.mi-v4-client .mi-brief-queue .mi-progress-arc { inline-size: 58px; }
+.mi-v4-client .mi-brief-queue button[data-alert=true] svg:first-child { color: var(--mi-insight-alert); }
+.mi-v4-client .mi-brief-queue .mi-exec-heading > b {
+  font-size: .84rem;
+  padding: 3px 8px;
+  color: var(--mi-client-ink);
+  border-radius: 8px;
+  background:var(--mi-cockpit-quiet);
+}
+@container briefing (min-width: 640px) {
+  .mi-client-cockpit .mi-leadership-snapshot { grid-template-columns: minmax(0,1fr) minmax(0,1.6fr); }
+  .mi-client-cockpit .mi-insight-leaders { grid-column: 1/-1; grid-template-columns: repeat(2,minmax(0,1fr)); }
+}
+@container briefing (min-width: 970px) {
+  .mi-client-cockpit .mi-leadership-snapshot:has(.mi-insight-leaders) { grid-template-columns: minmax(0,.85fr) minmax(0,1.55fr) minmax(0,1fr); }
+  .mi-client-cockpit .mi-insight-leaders { grid-column: auto; grid-template-columns: minmax(0,1fr); }
+}
+@container briefing (max-width: 639px) {
+  .mi-client-cockpit .mi-v4-analytics-grid { grid-template-columns: minmax(0,1fr); }
+  .mi-client-cockpit .mi-leadership-snapshot { grid-template-columns: minmax(0,1fr); }
+}
+@container briefing (max-width: 370px) {
+  .nordic.secure-shell .mi-v4-client .mi-client-cockpit .mi-cockpit-signals .mi-signal-card .mi-signal-action {
+    grid-template-columns: minmax(0,1fr);
+  }
+  .mi-client-cockpit .mi-signal-card .mi-signal-glyph { display:none; }
+  .nordic.secure-shell .mi-v4-client .mi-brief-events button { grid-template-columns: minmax(0,1fr) 16px; gap: 4px; }
+  .mi-brief-events time { grid-column: 1/-1; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .mi-v4-client :is(.mi-signal-card,.mi-explorer-project,.mi-department-link) {
+    transition: transform 180ms ease-out, box-shadow 180ms ease-out, border-color 180ms ease-out;
+  }
+  .nordic.secure-shell .mi-v4-client :is(.mi-signal-card,.mi-explorer-project,.mi-department-link):is(:hover,:focus-within) {
+    transform: perspective(750px) translateZ(2px) translateY(-2px);
+    box-shadow: 0 10px 24px #102b4521, 0 3px 5px #102b4510;
+    border-color: var(--mi-insight-fill);
+  }
+  .mi-v4-client .mi-scope-group, .mi-v4-client .mi-exec-panel .mi-momentum-chart, .mi-v4-client .mi-brief-queue {
+    animation: mi-delivery-arrival 180ms ease-out;
+  }
+  .mi-v4-client .mi-momentum-chart i { transition: block-size 180ms ease-out; }
+}
+@keyframes mi-delivery-arrival {
+  from { opacity: .55; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}

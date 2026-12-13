@@ -1,5 +1,5 @@
 import { ZAGIME_CLIENT_DISPLAY_NAME } from "../config/client-identity";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronLeft, ChevronRight, Maximize, Pause, Play, Printer, RotateCcw, X } from "lucide-react";
 import type { ProjectReport } from "../projects/model";
 import { brandAsset } from "../config/branding";
@@ -11,8 +11,8 @@ import { PresentationContent, publishedChapters } from "./PresentationChapters";
 import { clientDelivery, type ProjectFilter } from "./client-delivery";
 import { WorkspaceBanner } from "./WorkspaceToolbar";
 
-export default function ExecutivePresentation({ report, onClose, scope = "overview", scopeTitle, onLink, draft, linked }: {
-  report: ProjectReport; onClose: () => void; scope?: string; scopeTitle?: string;
+export default function ExecutivePresentation({ report, onClose, scope = "overview", scopeTitle, onLink, draft, linked, finance }: {
+  finance?: ReactNode; report: ProjectReport; onClose: () => void; scope?: string; scopeTitle?: string;
   onLink?: (view: string, month?: string, filter?: ProjectFilter) => void; draft?: boolean; linked?: boolean;
 }) {
   const [index, setIndex] = useState(0);
@@ -60,12 +60,12 @@ export default function ExecutivePresentation({ report, onClose, scope = "overvi
     { label: "Team", title: "Project team", value: "",
       rows: (report.portfolio?.directory ?? []).filter(person => person.projectIds.some(id => projects.some(p => p.id === id))).map(person => person.name + " · " + person.role) },
   ];
-  const chapters = linked ? publishedChapters(report, scope) : undefined;
+  const chapters = linked ? publishedChapters(report, scope, finance) : undefined;
   if (chapters && scope !== "overview" && scopeTitle) {
     chapters[0] = { ...chapters[0], title: scopeTitle, link: scope };
   }
   const end = (chapters?.length ?? scenes.length) - 1;
-  const current = linked && Number.isSafeInteger(requestedChapter) ? Math.min(end, Math.max(0, requestedChapter)) : Math.min(index, end);
+  const current = chapters ? Math.max(0, chapters.findIndex(item => item.route === requestedChapter + 1)) : Math.min(index, end);
   const scene = scenes[Math.min(current, scenes.length - 1)];
   const chapter = chapters?.[current];
   const history = chartRows(report, "trend").map(row => ({ ...row, value: row.seconds }));
@@ -92,7 +92,7 @@ export default function ExecutivePresentation({ report, onClose, scope = "overvi
   }, [playing, current, end, linked]);
   function go(next: number) {
     const target = Math.min(end, Math.max(0, next));
-    if (linked) portalNavigate({ chapter: String(target + 1) }, true);
+    if (chapters) portalNavigate({ chapter: String(chapters[target].route) }, true);
     else setIndex(target);
   }
   return <dialog ref={dialog} className={"exec-presentation mi-live-presentation" + (linked ? " platform-presentation" : "")} aria-labelledby="presentation-title"
@@ -124,7 +124,7 @@ export default function ExecutivePresentation({ report, onClose, scope = "overvi
       {chapter ? <div className="platform-chapter mi-presentation-chapter" data-layout={chapter.timeline ? "trend" : chapter.people ? "team" : chapter.data ? "chart" : current === 0 ? "opening" : "narrative"} key={current} aria-live={playing ? "off" : "polite"}>
         {chapter.text && <p>{chapter.text}</p>}
         <PresentationContent chapter={chapter} onLink={onLink} month={report.month} draft={draft} />
-        {onLink && <button className="mi-presentation-link mi-presentation-return" type="button" onClick={() => onLink(chapter.link)}>Open live report</button>}
+        {onLink && !chapter.finance && <button className="mi-presentation-link mi-presentation-return" type="button" onClick={() => onLink(chapter.link)}>Open live report</button>}
       </div> : <>
       <div className="exec-scene mi-presentation-chapter" data-layout={current === 0 ? "opening" : "legacy"} key={current} aria-live={playing ? "off" : "polite"}>
         {scene.value && <p className="exec-scene-value">{scene.value}</p>}

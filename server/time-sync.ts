@@ -15,6 +15,7 @@ import type { Project } from "../src/projects/model";
 import type { HistoricalClassificationProgress, TimeMappingImpact, TimeMappingReview, TimeProjectMetadata, TimeStatus } from "../src/projects/time";
 import { readTimeDetails, timeDetailsRef, type StoredTimeDetails } from "./time-details";
 import { automaticAllocation, automaticDestination, automaticTimeRef } from "./automatic-time";
+import { reconcileInventory } from "./time-reconciliation";
 import { timeMappingImpact } from "./time-mapping-impact";
 import { enrichTimeDetails, inventoryTimeDetails, timeSourceRevision } from "./time-enrichment";
 import {
@@ -122,6 +123,12 @@ export class TimeSync {
     const at = run?.lastSuccess;
     if (run?.customerBound === true && typeof at === "string" && Number.isFinite(Date.parse(at)))
       return new Date(at).toISOString();
+  }
+  async reconcile(tenant: string, who: VerifiedIdentity, body?: Record<string, unknown>) {
+    if (!this.client || !this.connection?.customerParentId || this.connection.tenant !== tenant) throw Error("Forbidden");
+    return reconcileInventory(this.store, who, {
+      tenant, account: this.connection.account, catalog: this.catalogKey(), canManage: this.allowed(tenant, who),
+    }, this.now, body);
   }
   async status(
     tenant: string,
@@ -238,6 +245,7 @@ export class TimeSync {
               }
             : {}),
           jobcodeId: m.jobcodeId,
+          anchorId: m.scopeProjectId, aliases: m.aliases, acceptedName: m.acceptedName, reviewed: m.reviewedAttribution === true,
           projectId: m.projectId,
           ...(history && { historicalProgress: {
             total: history.total, examined: history.examined, classified: history.classified, unchanged: history.unchanged,
@@ -277,6 +285,7 @@ export class TimeSync {
         ...(customerParentId
           ? {
               customerScoped: true,
+              departmentCodes: daily?.departmentCodes,
               customerVerified: daily?.customerBound === true,
               ...(daily?.customerBound === true ? { verifiedCustomerId: customerParentId } : {}),
               ...(daily?.errorStage
@@ -466,7 +475,7 @@ export class TimeSync {
       let seconds = 0;
       for (const { doc, ref, existing, value } of current) {
         if (!value) continue;
-        if (existing.exists) {
+        if (existing.exists && !existing.get("retired")) {
           if (existing.get("projectId") !== value.projectId || existing.get("sourceRevision") !== value.sourceRevision ||
             existing.get("seconds") !== value.seconds) conflicts++;
           continue;
@@ -1182,8 +1191,8 @@ export class TimeSync {
       if (automatic) {
         tx.set(automaticRef, automatic);
         this.audit(tx, root, who?.subject ?? timeSystemActor, id, "time-automatically-classified", revisionBefore);
-      } else if (savedAutomatic?.exists) {
-        tx.delete(automaticRef);
+      } else if (savedAutomatic?.exists && !savedAutomatic.get("retired")) {
+        tx.set(automaticRef, { retired: true });
         this.audit(tx, root, who?.subject ?? timeSystemActor, id, "time-automatic-classification-removed", revisionBefore);
       }
       if (held)

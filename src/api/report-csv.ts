@@ -128,10 +128,10 @@ export function publishedProjectCsv(report: ProjectReport, projects: ClientProje
       if (!project) return [];
       const hierarchy = report.hierarchy?.[project.id];
       const placement = placements.get(project.id);
-      const lifecycle = hierarchy?.schedulePhase ? projectMeasures(project, hierarchy, placement, asOf) : undefined;
+      const lifecycle = projectMeasures(project, hierarchy, placement, asOf);
       const status = placement?.archived ? "Archived" : lifecycle?.upcoming ? "Upcoming" : projectStatus[lifecycle?.active ? "active" : project.status];
       return [[report.month, project.name, published.get(hierarchy?.parentId ?? "")?.name, areas.get(placement?.areaId ?? ""),
-        status, hierarchy?.completion ?? project.progress,
+        status, lifecycle.completion,
         csvHours(project.seconds), csvHours(project.lifetimeSeconds),
         csvHours(hierarchy?.monthlyCap), csvHours(hierarchy?.monthlyCapUsed),
         csvHours(hierarchy?.lifetimeCap), csvHours(hierarchy?.lifetimeCapUsed), hierarchy?.start, hierarchy?.deadline]];

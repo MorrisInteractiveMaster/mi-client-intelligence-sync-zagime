@@ -143,8 +143,10 @@ test("Control Panel requires configured corporate admin and preserves approved p
       expectedRevision: revision, name: review.name,
     }, "POST"));
     assert.equal(removed.deleted, true);
-    assert.equal((await root.collection("projects").doc(draftId).get()).exists, false);
-    assert.equal((await root.collection("projectViews").doc(draftId).get()).exists, false);
+    for (const collection of ["projects", "projectViews"]) {
+      assert.deepEqual((await root.collection(collection).doc(draftId).get()).data(), { purged: true });
+    }
+    await expectJson(request("projects/" + draftId, "microsoft-owner"), 403);
     const deletion = await events("project-permanently-deleted");
     assert.equal(deletion.length, 1);
     assert.equal(deletion[0].entityId, draftId);

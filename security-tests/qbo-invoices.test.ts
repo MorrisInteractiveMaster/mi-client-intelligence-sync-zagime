@@ -636,7 +636,14 @@ test("invoice lifecycle and responsive workspaces use the restricted production 
       await client.addInitScript(() => { Reflect.set(window, "__role", "client"); });
       const portal = await client.newPage();
       await portal.goto(origin + "/clients/zagime/invoices");
-      await portal.getByLabel("Invoice 1024", { exact: true }).getByText("Due today").waitFor();
+      const partial = portal.getByLabel("Invoice 1024", { exact: true });
+      await partial.getByText("Outstanding", { exact: true }).waitFor();
+      await partial.locator("summary").press("Enter");
+      await partial.getByText(/Due .*27.*2026/).waitFor();
+      await partial.getByRole("button", { name: "View invoice" }).click();
+      await portal.getByRole("dialog").getByRole("img", { name: "Invoice page 1 of 1" }).waitFor();
+      await portal.keyboard.press("Escape");
+      await partial.locator("summary").click();
       await portal.setViewportSize({ width: 1440, height: 900 });
       await portal.screenshot({ path: join(evidence, "client-1440-light.png"), fullPage: true, animations: "disabled" });
       await portal.setViewportSize({ width: 768, height: 1024 });
@@ -668,19 +675,18 @@ test("invoice lifecycle and responsive workspaces use the restricted production 
       assert.equal((await invoicePdf("client", protectedId)).status, 403);
       assert.equal((await (await call("client")).json()).invoices.length, 4);
       assert.equal((await call("staff", "/approval", { id: "1", revision: verified.approval.revision, approved: true, pdfReview: review })).status, 200);
-      const financial = portal.getByRole("region", { name: "Financial intelligence" });
-      await financial.getByRole("button", { name: /^Due today/ }).first().click();
-      await portal.getByText("1 matching invoice · 4 total").waitFor();
-      await portal.getByRole("button", { name: "Clear filters" }).click();
-      await portal.getByRole("button", { name: "Cards", exact: true }).click();
+      const financial = portal.getByRole("region", { name: "Invoice summary" });
+      await financial.getByText("Paid or credited to date").waitFor();
+      assert.equal(await portal.getByText("Due today", { exact: true }).count(), 0);
       await portal.getByLabel("Search invoices").fill("regular consulting");
       await portal.getByText("2 matching invoices · 4 total").waitFor();
       await portal.getByRole("button", { name: "Clear filters" }).click();
-      await portal.getByLabel("Payment status").selectOption("partiallyPaid");
-      await portal.getByText("1 matching invoice · 4 total").waitFor();
+      await portal.getByLabel("Payment status").selectOption("outstanding");
+      await portal.getByText("2 matching invoices · 4 total").waitFor();
+      await portal.getByText("Filter by month or project").click();
       await portal.getByLabel("Project", { exact: true }).selectOption(p2);
       await portal.getByText("1 matching invoice · 4 total").waitFor();
-      await portal.getByLabel("Invoice month").selectOption("all");
+      await portal.getByLabel("Invoice month").selectOption("2026-11");
       await portal.reload();
       await portal.getByText("1 matching invoice · 4 total").waitFor();
       await portal.screenshot({ path: join(evidence, "client-768-light.png"), fullPage: true, animations: "disabled" });
@@ -702,25 +708,47 @@ test("invoice lifecycle and responsive workspaces use the restricted production 
       await projectInvoices.getByText(/listed separately from project totals/).waitFor();
       await projectInvoices.getByRole("button", { name: "View invoice" }).waitFor();
       await detailPortal.screenshot({ path: join(evidence, "client-project-invoices-768.png"), fullPage: true, animations: "disabled" });
+      await detailPortal.setViewportSize({ width: 1440, height: 900 });
+      await detailPortal.goto(origin + "/clients/zagime/present?month=2026-11&chapter=13");
+      const financeSlide = detailPortal.getByRole("dialog", { name: "Financial pulse" });
+      await financeSlide.getByRole("heading", { name: "Financial pulse", exact: true }).waitFor();
+      await financeSlide.getByRole("region", { name: "Invoice summary" }).getByText(/CAD\s+7,900\.00/).waitFor();
+      assert.equal(await financeSlide.getByText(/CAD\s+48,700\.00/).count(), 0, "restricted client excludes unrelated portfolio balances");
+      await detailPortal.screenshot({ path: join(evidence, "client-financial-pulse-presentation-1440.png"), animations: "disabled" });
       await detailPortal.close();
       const financeContext = await browser.newContext({ viewport: { width: 2560, height: 1440 }, reducedMotion: "reduce" });
       await financeContext.addInitScript(() => { Reflect.set(window, "__role", "finance"); });
       const financePage = await financeContext.newPage();
       await financePage.goto(origin + "/clients/zagime/invoices");
-      await financePage.getByRole("heading", { name: "Portfolio balances" }).waitFor();
-      await financePage.locator(".mi-finance-ring strong").filter({ hasText: "72%" }).waitFor();
+      const pulse = financePage.getByRole("region", { name: "Invoice summary" });
+      await pulse.getByText(/CAD\s+48,700\.00/).waitFor();
+      await pulse.getByText(/CAD\s+35,000\.00/).waitFor();
+      assert.equal(await pulse.locator("dd").count(), 3);
+      assert.equal(await pulse.getByRole("progressbar").count(), 1);
+      assert.equal(await financePage.getByRole("heading", { name: "Monthly invoice issuance" }).count(), 0);
+      assert.equal(await financePage.getByText(/Needs verification|Project verification required/).count(), 0);
+      await financePage.getByLabel("Payment status").selectOption("overdue");
+      await financePage.getByText("1 matching invoice · 17 total").waitFor();
+      await financePage.getByLabel("Invoice 6000", { exact: true }).waitFor();
+      await financePage.getByRole("button", { name: "Clear filters" }).click();
       await financePage.getByLabel("Invoice 6002", { exact: true }).waitFor();
       assert.equal(await financePage.getByText("PRIVATE-FINANCE-PROJECT").count(), 0);
-      await financePage.getByRole("heading", { name: "Monthly invoice issuance" }).waitFor();
-      await financePage.getByRole("button", { name: /^August 2026 ·/ }).click();
-      await financePage.getByText("4 matching invoices · 17 total").waitFor();
-      await financePage.getByRole("button", { name: "Clear filters" }).click();
-      await financePage.getByRole("button", { name: "Show outstanding by issuance month" }).click();
-      await financePage.getByRole("heading", { name: "Outstanding by issuance month" }).waitFor();
-      await financePage.getByRole("button", { name: /31–60 days/ }).click();
-      await financePage.getByText("1 matching invoice · 17 total").waitFor();
-      await financePage.getByRole("button", { name: "Clear filters" }).click();
-      await financePage.getByRole("button", { name: "Show invoice issuance" }).click();
+      // Staff retain the advanced reconciliation tools.
+      await page.getByRole("heading", { name: "Monthly invoice issuance" }).waitFor();
+      await page.getByRole("button", { name: /^August 2026 ·/ }).click();
+      await page.getByText("4 matching invoices · 17 total").waitFor();
+      await page.getByRole("button", { name: "Clear filters" }).click();
+      await page.getByRole("button", { name: "Show outstanding by issuance month" }).click();
+      await page.getByRole("heading", { name: "Outstanding by issuance month" }).waitFor();
+      await page.getByRole("button", { name: /31–60 days/ }).click();
+      await page.getByText("1 matching invoice · 17 total").waitFor();
+      await page.getByRole("button", { name: "Clear filters" }).click();
+      await page.getByRole("button", { name: "Show invoice issuance" }).click();
+      await page.getByRole("button", { name: "Cards", exact: true }).click();
+      await page.getByLabel("Payment status").selectOption("partiallyPaid");
+      await page.getByText("2 matching invoices · 17 total").waitFor();
+      await page.getByRole("button", { name: "Clear filters" }).click();
+      await page.getByRole("button", { name: "Table", exact: true }).click();
       assert.equal(await financePage.locator(".mi-qbo-management").count(), 0);
       const status = financePage.getByRole("navigation", { name: "Client workspace" }).getByRole("button", { name: "Invoices" });
       assert.equal(await status.getAttribute("aria-description"), "2 overdue or due today");
@@ -730,17 +758,18 @@ test("invoice lifecycle and responsive workspaces use the restricted production 
           const colorScheme = appearance === "system" ? "dark" : appearance;
           await subject.emulateMedia({ colorScheme, reducedMotion: "reduce" });
           await subject.locator("[data-theme=" + colorScheme + "]").first().waitFor();
-          for (const [width, height] of [[1366, 768], [1440, 900], [1920, 1080], [2560, 1440], [768, 1024], [390, 844]]) {
+          for (const [width, height] of [[1366, 768], [1440, 900], [1920, 1080], [2560, 1440], [768, 1024], [390, 844], ...workspace === "client" ? [[320, 640], [375, 820], [1024, 768], [1280, 800]] : []]) {
             await subject.setViewportSize({ width, height });
             await subject.evaluate(() => window.scrollTo(0, 0));
             const geometry = await subject.evaluate(() => {
               const [kpis, charts] = [".mi-finance-kpis", ".mi-finance-grid"].map(selector =>
-                Math.max(...[...document.querySelectorAll(selector)].map(node => getComputedStyle(node).gridTemplateColumns.split(" ").length)));
+                Math.max(0, ...[...document.querySelectorAll(selector)].map(node => getComputedStyle(node).gridTemplateColumns.split(" ").length)));
               const pageWidth = document.documentElement.scrollWidth;
               return { kpis, charts, overflow: pageWidth > innerWidth,
                 banners: document.querySelectorAll(".mi-invoices .mi-workspace-banner").length,
-                clipped: [...document.querySelectorAll(".mi-finance-amount")].some(node => node.scrollWidth > node.clientWidth),
-                nearRegister: document.querySelector(".mi-invoice-register")!.getBoundingClientRect().top <
+                clipped: [...document.querySelectorAll(".mi-finance-amount, .mi-ledger-columns span, .mi-balance-line dd")].some(node => node.scrollWidth > node.clientWidth),
+                nearRegister: document.querySelector(".mi-client-ledger") ? document.querySelectorAll(".mi-ledger-item").length === 12 :
+                  document.querySelector(".mi-invoice-register")!.getBoundingClientRect().top <
                   document.querySelector(".mi-finance-history")!.getBoundingClientRect().top };
             });
             assert.equal(geometry.overflow, false, workspace + " at " + width);
@@ -748,7 +777,7 @@ test("invoice lifecycle and responsive workspaces use the restricted production 
             assert.equal(geometry.clipped, false, workspace + " amounts at " + width);
             assert.ok(geometry.kpis <= 4 && geometry.charts <= 2 && geometry.nearRegister, JSON.stringify(geometry));
             assert.ok(geometry.kpis <= (width <= 768 ? 2 : 4));
-            await subject.screenshot({ path: join(evidence, "v635-" + workspace + "-" + width + "-" + appearance + ".png"), fullPage: true, animations: "disabled" });
+            await subject.screenshot({ path: join(evidence, "v6-" + workspace + "-" + width + "-" + appearance + ".png"), fullPage: true, animations: "disabled" });
           }
         }
       };
@@ -760,15 +789,15 @@ test("invoice lifecycle and responsive workspaces use the restricted production 
 
       if (baseline) {
         for (const [actor, url] of [["staff", "/workspace/invoices"], ["finance", "/clients/zagime/invoices"]]) {
-          const prior = await browser.newContext({ viewport: { width: 2560, height: 1440 }, reducedMotion: "reduce" });
+          const prior = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
           try {
             await prior.addInitScript(role => { Reflect.set(window, "__role", role); }, actor);
             await prior.route("**/test.js", route => route.fulfill({ path: join(directory, "finance-baseline.js"), contentType: "text/javascript" }));
             await prior.route("**/test.css", route => route.fulfill({ path: join(directory, "finance-baseline.css"), contentType: "text/css" }));
             const before = await prior.newPage();
             await before.goto(origin + url);
-            await before.getByRole("heading", { name: "Invoice overview" }).waitFor();
-            await before.screenshot({ path: join(evidence, "v633-before-" + actor + "-2560-light.png"), fullPage: true, animations: "disabled" });
+            await before.getByRole("heading", { name: "Portfolio balances" }).waitFor();
+            await before.screenshot({ path: join(evidence, "v635-before-" + actor + "-1440-light.png"), fullPage: true, animations: "disabled" });
           } finally { await prior.close(); }
         }
       }
@@ -811,7 +840,7 @@ test("invoice lifecycle and responsive workspaces use the restricted production 
       fixtureRows = [{ ...fixture, Balance: 0 }, paid, next, unmapped];
       assert.equal((await scheduled()).status, 200);
       await portal.goto(origin + "/clients/zagime/invoices");
-      await portal.getByLabel("Invoice 1024", { exact: true }).getByText("Settled", { exact: true }).waitFor();
+      await portal.getByLabel("Invoice 1024", { exact: true }).getByText("Paid", { exact: true }).waitFor();
       assert.equal(await portal.locator('button[aria-label="Invoices"][aria-description]').count(), 0);
       await page.goto(origin + "/clients/zagime?month=2026-11&previewScope=" + key("client"));
       const previewMode = page.getByLabel("Preview mode");
@@ -847,6 +876,8 @@ test("invoice lifecycle and responsive workspaces use the restricted production 
       await noProjects.screenshot({ path: join(evidence, "client-empty-leadership-390.png"), fullPage: true, animations: "disabled" });
       await noProjects.goto(origin + "/clients/zagime/invoices");
       await noProjects.getByText("No invoices in your finance scope").waitFor();
+      assert.equal(await noProjects.locator(".mi-balance-pulse").count(), 0);
+      await noProjects.screenshot({ path: join(evidence, "client-empty-invoices-390.png"), fullPage: true, animations: "disabled" });
     } finally { await browser.close(); }
 
     const before = (await (await call("owner")).json()).invoices.find((row: { number: string }) => row.number === "1024");

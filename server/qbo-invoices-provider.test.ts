@@ -37,6 +37,9 @@ test("normalizes invoices without alias collisions, converting money to currency
   assert.equal(projected.currency, "CAD");
   assert.equal(projectInvoice({ ...row, CurrencyRef: { value: "JPY" }, TotalAmt: 250, Balance: 100 }, config)?.balance, 100);
   assert.equal(projectInvoice({ ...row, PrivateNote: "Voided — old memo", TotalAmt: 0, Balance: 0 }, config), undefined);
+  for (const TxnStatus of ["VOIDED", " Draft ", "Deleted"])
+    assert.equal(projectInvoice({ ...row, TxnStatus }, config), undefined);
+  assert.equal(projectInvoice({ ...row, DueDate: undefined }, config)?.dueDate, undefined);
   assert.throws(() => projectInvoice({ ...row, CustomerRef: { value: "999" } }, config), /scope mismatch/);
   assert.throws(() => projectInvoice({ ...row, TotalAmt: 120.182 }, config), /precision/);
   assert.throws(() => projectInvoice({ ...row, TxnDate: "2026-02-30" }, config));

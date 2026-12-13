@@ -1,5 +1,5 @@
 import { WorkspaceBanner } from "./WorkspaceToolbar";
-import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { ProjectReport } from "../projects/model";
 import { ApiError, type SecuredApiClient } from "./client";
 import {
@@ -24,6 +24,8 @@ import { OtherContacts } from "./OtherContacts";
 import { isOtherContact } from "../projects/other-contacts";
 import { WorkspaceNavigation, type WorkspaceGroup } from "./WorkspaceNavigation";
 import { ReceiptText } from "lucide-react";
+import { ScopeBrief } from "./DeliveryBriefing";
+import { FinancialPulse, hasFinancialPulse } from "./ClientInvoices";
 import { Invoices, useInvoices, invoiceNavNotice } from "./Invoices";
 import { invoiceProjectScope, ProjectInvoices } from "./ProjectInvoices";
 import { ReportingMonthField, ReportingPeriod } from "./ReportingPeriod";
@@ -173,6 +175,8 @@ function ScopedClientReport({ client, tenant, month, onDenied, preview, previewT
   }, [client, tenant, month, epoch, onDenied, reportRequest]);
 
   const report = current?.report;
+  const asOf = deliveryDate();
+  const computed = useMemo(() => report && clientDelivery(report, asOf), [report, asOf]);
   const periodReport = report ?? scopedResult?.report ?? scopedResult?.lastReport;
   const currentMonth = periodReport?.reportingThroughMonth ?? reportingTimeMonth();
   const monthRange = view === "history" ? readReportingRange(location, currentMonth) : undefined;
@@ -267,7 +271,7 @@ function ScopedClientReport({ client, tenant, month, onDenied, preview, previewT
   const invoiceHierarchy = visible.map(item => ({ id: item.id, parentId: hierarchy[item.id]?.parentId }));
   const children = project ? visible.filter(p => hierarchy[p.id]?.parentId === project.id) : [];
   const selectedArea = area;
-  const delivery = clientDelivery(report);
+  const delivery = computed!;
   const activeDepartment = selectedArea && delivery.departmentRows.find(dept => dept.id === selectedArea.id);
   const activeEngagement = engagement && delivery.parentRows.find(group => group.id === engagement.id);
   const activeProject = project && delivery.projectRows.find(item => item.project.id === project.id);
@@ -342,6 +346,8 @@ function ScopedClientReport({ client, tenant, month, onDenied, preview, previewT
     { label: "Board", members: directory.filter(member => isBoardRole(member.role)) },
     { label: "Morris Interactive team", members: directory.filter(member => !isBoardRole(member.role)) },
   ];
+  const finance = view === "overview" && hasFinancialPulse(invoiceModel.view) ?
+    <FinancialPulse view={invoiceModel.view} onOpen={() => choose("invoices")} /> : undefined;
   const presentationButton = !unavailable && <button type="button" className="mi-present-button" onClick={event => openOverlay("present", "1", event.currentTarget)}>
     <PresentationIcon size={17} aria-hidden="true" />{view === "overview" ? nativeClient ? "Presentation" : "At a Glance" : "Present this view"}</button>;
   const reportActions = activeProject && project && kind === "project" && <div className="secure-actions">
@@ -350,7 +356,7 @@ function ScopedClientReport({ client, tenant, month, onDenied, preview, previewT
       if (prior?.project === project.id) navigatePlatform(prior.url);
       else choose("projects");
     }}><ChevronLeft size={16} aria-hidden="true" />Back to Project Explorer</button>}
-    {activeProject.delivery?.kind === "engagement" && <button type="button" className="secure-secondary" onClick={() => choose("group:" + project.id)}>Open engagement</button>}
+    {activeProject.delivery?.kind === "engagement" && <button type="button" className="secure-secondary" onClick={() => choose("group:" + project.id)}>Open parent project</button>}
     <button className="secure-secondary" onClick={() => choose("timeline:" + project.id)}>Project timeline</button>
     {allowExport && <CsvExport filename={csvPrefix + "_" + project.name} label="Export project CSV"
       load={exportProjectRows([project])} onDenied={onDenied} />}
@@ -362,7 +368,7 @@ function ScopedClientReport({ client, tenant, month, onDenied, preview, previewT
           description={selectedArea?.description || contact?.role || (view === "overview" ? "Track approved delivery, milestones and project effort." : undefined)}
           period={showReportPeriod && (nativeClient ? periodToolbar(<>{previewToolbar}{presentationButton}</>) : legacyMonth)}
           actions={(presentationActions || reportActions) && <>{presentationActions}{reportActions}</>} />
-        {view === "overview" && <ExecutiveOverview report={report} delivery={delivery} platform={nativeClient} draft={preview?.mode === "draft"} onLink={choose} effortUnit={effortUnit}
+        {view === "overview" && <ExecutiveOverview finance={finance} report={report} delivery={delivery} platform={nativeClient} draft={preview?.mode === "draft"} onLink={choose} effortUnit={effortUnit}
           onEffortUnit={unit => portalNavigate({ "effort-unit": unit === "hours" ? unit : null }, true)}
           onChart={(type, trigger) => openOverlay("chart", type, trigger)} />}
         {view !== "overview" && <nav className="exec-breadcrumb" aria-label="Breadcrumb">
@@ -380,7 +386,7 @@ function ScopedClientReport({ client, tenant, month, onDenied, preview, previewT
         </nav>}
         {unavailable && <p className="intel-empty" role="status">This link is unavailable for your approved report.</p>}
         {(view === "engagements" || (view === "projects" && !useExplorer)) && delivery.parentRows.length > 0 && <section className="mi-exec-panel" aria-label="Parent projects">
-          <div className="mi-exec-heading"><div><h3>Parent projects</h3><p>Open an engagement or select a count to see its delivery projects.</p></div></div>
+          <div className="mi-exec-heading"><div><h3>Parent projects</h3><p>Open a parent project or select a count to see its delivery projects.</p></div></div>
           <div className="mi-engagement-grid">{delivery.parentRows.map(group => <ParentEngagementCard key={group.id} engagement={group} period={period}
             onOpen={() => choose("group:" + group.id)} onFilter={filter => choose("group:" + group.id, undefined, filter)} />)}</div>
         </section>}
@@ -405,6 +411,7 @@ function ScopedClientReport({ client, tenant, month, onDenied, preview, previewT
           <section className="mi-exec-panel" aria-label={activeDepartment.name + " delivery metrics"}>
             <DeliveryMetrics counts={activeDepartment.counts} seconds={activeDepartment.seconds} period={period} active={status} onFilter={setStatus} />
           </section>
+          <ScopeBrief key={view} rows={activeDepartment.projects} month={month} onLink={choose} />
           <div className="mi-cockpit-analysis mi-department-analysis">
             <div className="mi-exec-panel"><StatusComposition counts={activeDepartment.counts} onFilter={setStatus} label="Department status composition" /></div>
             <DeliveryTrends counts={activeDepartment.counts} projects={activeDepartment.projects} onFilter={setStatus}
@@ -415,6 +422,8 @@ function ScopedClientReport({ client, tenant, month, onDenied, preview, previewT
         {activeEngagement && <ParentEngagementCard engagement={activeEngagement} period={period}
           onOpen={activeEngagement.project ? () => choose("project:" + activeEngagement.id) : undefined}
           onFilter={setStatus} />}
+        {activeEngagement && <ScopeBrief key={view} parent rows={activeEngagement.projects} month={month} onLink={choose}
+          root={delivery.projectRows.find(row => row.project.id === activeEngagement.id)} />}
         {activeEngagement && <ProjectInvoices client={client} tenant={tenant} view={invoiceModel.view}
           scope={invoiceProjectScope(activeEngagement.id, invoiceHierarchy)} />}
         {useExplorer && <ClientProjectExplorer delivery={delivery} params={location} rows={scoped} scoped={view !== "projects"}
@@ -530,7 +539,7 @@ function ScopedClientReport({ client, tenant, month, onDenied, preview, previewT
       {chart && !presenting && !unavailable && <DotChartDialog report={contextScoped ? presentReport : report} kind={chart} monthRange={monthRange} draft={preview?.mode === "draft"}
         onLink={choose} onClose={() => closePortalOverlay("chart")} />}
       {presenting && !unavailable && <Suspense fallback={<p role="status">Opening presentation…</p>}>
-        <Presentation report={presentReport} scope={view} scopeTitle={title} onLink={choose} onClose={() => closePortalOverlay("present")}
+        <Presentation finance={finance} report={presentReport} scope={view} scopeTitle={title} onLink={choose} onClose={() => closePortalOverlay("present")}
           draft={preview?.mode === "draft"} linked={nativeClient} />
       </Suspense>}
     </>, delivery);

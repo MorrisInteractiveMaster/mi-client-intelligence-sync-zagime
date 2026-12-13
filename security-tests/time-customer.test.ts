@@ -487,7 +487,7 @@ test("verified customer discovery, registration, linking, daily reconciliation a
     assert.deepEqual((await approval()).outcomes.map(item => item.status), ["already_saved", "already_saved"]);
     assert.equal((await report()).projects.find(project => project.id === deliveryId)?.seconds, 122);
     assert.equal((await root.collection("allocationHeads").doc(arrivedId).get()).get("provenance"), "approved-automatic");
-    assert.equal((await root.collection("automaticTimeAllocations").doc(arrivedId).get()).exists, false);
+    assert.deepEqual((await root.collection("automaticTimeAllocations").doc(arrivedId).get()).data(), { retired: true });
     assert.deepEqual((await rawRef.get()).data(), rawBefore);
     const audits = await root.collection("audits").get();
     assert.equal(

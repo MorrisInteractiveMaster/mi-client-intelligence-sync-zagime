@@ -3,6 +3,7 @@ import { Check, ChevronRight, FolderKanban, Layers3 } from "lucide-react";
 import { isProgramType, type Delivery } from "../projects/delivery";
 import { hoursToSeconds } from "../projects/duration";
 import type { ManagedProject, Project, StaffProjectSummary } from "../projects/model";
+import { proposals } from "../projects/reconciliation";
 import type { TimeMapping } from "../projects/time";
 import { byOrder, type Portfolio } from "../projects/portfolio";
 import { CalendarMultiPicker, CalendarPicker } from "./CalendarPicker";
@@ -36,7 +37,7 @@ function amount(value: string, previous?: number) {
   return !value.trim() ? undefined : previous !== undefined && value === String(previous / 3600) ? previous : hoursToSeconds(value.trim());
 }
 
-export function ProjectCreation({ fromTime, initialName, projects, portfolio, project, busy, canPublish, discovered, onDirty, onCancel, onSave }: {
+export function ProjectCreation({ fromTime, initialName, projects, portfolio, project, busy, canPublish, discovered, codes, onDirty, onCancel, onSave }: {
   projects: StaffProjectSummary[];
   portfolio?: Portfolio;
   project?: Project;
@@ -45,6 +46,7 @@ export function ProjectCreation({ fromTime, initialName, projects, portfolio, pr
   busy: boolean;
   canPublish: boolean;
   discovered?: TimeMapping[];
+  codes?: Record<string,string>;
   onDirty: () => void;
   onCancel: () => void;
   onSave: (project: ManagedProject, publish: boolean) => void;
@@ -115,7 +117,25 @@ export function ProjectCreation({ fromTime, initialName, projects, portfolio, pr
     setInvalidStep(undefined);
   }
 
+  const suggested = proposals(discovered ?? [], projects, departments, codes);
+  const chosen = suggested.find(p => p.job === pendingJobCode);
+  function assignSource(id: string) {
+    change(setPendingJobCode, id);
+    if (project || initialName || !id) return;
+    const proposal = suggested.find(p => p.job === id);
+    if (!proposal || proposal.status === "Mapping conflict" || proposal.existing) return;
+    setReference(proposal.code);
+    setName(proposal.name.slice(0, 200));
+    if (proposal.kind) {
+      setKind(proposal.kind);
+      setParent(parents.some(p => p.id === proposal.parentId) ? proposal.parentId! : "");
+      setArea(departments.some(a => a.id === proposal.areaId) ? proposal.areaId! : "");
+    }
+  }
+
   function validate(part: Step) {
+    if (part === "identity" && !project && chosen && (chosen.existing || chosen.status === "Mapping conflict"))
+      throw Error("Review this match in QuickBooks Time Mapping before creating a project.");
     if (part === "identity" && !name.trim()) throw Error("Enter a project name.");
     if (part === "location" && !legacy && (!selectedParent || !selectedDepartment))
       throw Error("Choose a parent project and department.");
@@ -221,6 +241,14 @@ export function ProjectCreation({ fromTime, initialName, projects, portfolio, pr
     <fieldset className="creation-fields" disabled={busy} aria-describedby={error ? fieldId + "-error" : undefined}>
       <legend className="creation-legend">{titles[step]}</legend>
       {step === "identity" && <>
+        {kind !== "service-area" && !initialName && (pendingJobCode || discovered?.some(m => m.canReview)) && <div>
+          <SearchableCombobox label="QuickBooks Time Work Order" value={pendingJobCode} onChange={assignSource}
+            placeholder="Optional · find a discovered work order"
+            options={(discovered ?? []).filter(row => row.canReview || row.jobcodeId === pendingJobCode)
+              .map(row => ({ value: row.jobcodeId, label: row.sourceName ?? row.jobcodeId }))} />
+          {chosen && <p className="secure-muted" role="status">{chosen.existing ? "Possible match · " + chosen.existing : [chosen.code, chosen.parent, chosen.department].filter(Boolean).join(" / ")}
+            {" "}{chosen.reason} Confirm the link in QuickBooks Time Mapping.</p>}
+        </div>}
         {legacy ? <div>
           <p className="secure-muted">This project keeps its existing structure until you explicitly change it.</p>
           <button type="button" className="secure-secondary" onClick={() => {
@@ -258,13 +286,7 @@ export function ProjectCreation({ fromTime, initialName, projects, portfolio, pr
         <label>Work-order reference <small>Optional. This label is separate from the approved Time mapping.</small>
           <input value={reference} maxLength={120} onChange={event => change(setReference, event.target.value)} /></label>
       </>}
-      {step === (miscellaneous ? "location" : "description") && kind !== "service-area" && <div>
-        <SearchableCombobox label="QuickBooks Time Work Order" value={pendingJobCode} onChange={value => change(setPendingJobCode, value)}
-          placeholder="Find a discovered work order"
-          options={(discovered ?? []).filter(row => row.canReview || row.jobcodeId === pendingJobCode)
-            .map(row => ({ value: row.jobcodeId, label: row.sourceName ?? row.jobcodeId }))} />
-        <p>Optional. A selected work order stays pending until an authorized Time administrator confirms the mapping.</p>
-      </div>}
+
       {step === "arrangement" && <>
         {!miscellaneous && <label>Arrangement<select aria-label="Arrangement" value={program ? "training" : type} onChange={event => change(setType, event.target.value as Delivery["type"])}>
           {arrangements.map(item => <option key={item.value} value={item.value}>{item.label}</option>)}
